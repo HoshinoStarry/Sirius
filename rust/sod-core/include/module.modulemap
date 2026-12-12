@@ -1,0 +1,4 @@
+module SodCore {
+    header "sod_core.h"
+    export *
+}

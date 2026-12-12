@@ -1,0 +1,70 @@
+===============================================================================
+NOTICE — Sirius
+===============================================================================
+
+1. GPL-3.0 Section 5 Attribution & Modification Notice
+-------------------------------------------------------------------------------
+This project ("Sirius") is an independent Rust +
+Flutter rewrite and derivative work based on:
+
+  - UnknownSekai/server-of-dreams
+    https://github.com/UnknownSekai/server-of-dreams
+    Licensed under the GNU General Public License v3.0 (GPL-3.0).
+
+Modifications and independent extensions in this repository include:
+  - A pure-Rust game server (`rust/sod-core`) replacing the Python runtime,
+    implementing game HTTP APIs, MessagePack-CSharp wire serialization,
+    MagicOnion HTTP/2 StreamingHubs (`IMultiLiveHub`, `ICircleHub`,
+    `ICommonHub`), dual SQLite/MySQL persistence, and unpacked asset storage
+    (local directory, WebDAV, and AWS SigV4 S3-compatible backends).
+  - HTTP Range ZIP streaming & bounded LRU cache indexing compatible with
+    Ryota537/asset-of-dreams (https://github.com/Ryota537/asset-of-dreams).
+  - Browser-based 3D chart preview integration powered by
+    TeamOpenSirius/SiriusChartViewer
+    (https://github.com/TeamOpenSirius/SiriusChartViewer, GPL-3.0-only,
+    built on `wds-editor` WebAssembly + WebGL2).
+  - User-space split-tunnel VPN (`smoltcp` TCP/IP + Fake DNS), LAN DNS server,
+    and Remote Game Server Forwarding (`rust/sod-core/src/vpn`, `assets/routes.rs`).
+  - A unified cross-platform Flutter UI (`app/`) serving as the Android/iOS
+    local console, Web Player Portal (`/`), and Web Admin Console (`/admin/`),
+    with trilingual localization (`zh` / `en` / `ja`).
+
+In accordance with GNU General Public License v3.0 Section 5, this repository
+and all modified files are distributed under the terms of the GPL-3.0 license.
+See the `LICENSE` file for the full license text.
+
+2. Branding Customization & Mandatory Credits Notice (GPL-3.0 Section 7(b))
+-------------------------------------------------------------------------------
+Operators deploying this software may customize the website title
+(`site_title`) and website logo (`site_logo_url`) for their own instance.
+
+In accordance with GNU General Public License v3.0 Section 7(b) (preservation of
+reasonable legal notices and author attributions in Appropriate Legal Notices),
+any redistributed, modified, or publicly deployed instance of this software
+(including the Web Portal and Admin Console) MUST NOT remove, hide, or disable
+the Credits / About page (`CreditsPage`), its accessible navigation entry, or
+the author attribution (`HoshinoStarry`), repository link, and upstream
+project credits displayed therein.
+
+3. Third-Party Open-Source Dependencies
+-------------------------------------------------------------------------------
+This software builds upon open-source ecosystems including, without limitation:
+  - Rust ecosystem: Axum, Tokio, Hyper, h2, Tower, rustls, tokio-rustls, rcgen,
+    reqwest, rusqlite, mysql, smoltcp, rmp, rmpv, lz4_flex, brotli, flate2,
+    async-compression, aes, cbc, argon2, hmac, sha2, md-5, crc32fast, serde,
+    serde_json, serde_yaml, chrono, tracing.
+  - Flutter / Dart ecosystem: Flutter SDK, http, cupertino_icons, flutter_lints.
+
+Each third-party crate or package remains subject to its respective license.
+
+4. Legal & Non-Affiliation Disclaimer
+-------------------------------------------------------------------------------
+This project is provided strictly for educational, technical research, and
+personal preservation purposes.
+
+  - This project is NOT affiliated with, endorsed by, or associated with the original
+    game's rights holders or any official service operators.
+  - This repository contains NO copyrighted game assets, media files, master
+    data dumps, proprietary binaries, or proprietary cryptographic keys.
+  - Users are solely responsible for ensuring that their use of this software
+    complies with all applicable laws and third-party terms.

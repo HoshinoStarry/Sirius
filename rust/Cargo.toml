@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+    "sod-schema-gen",
+    "sod-core",
+]
+
+[profile.release]
+opt-level = "s"
+lto = "thin"

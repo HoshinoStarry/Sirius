@@ -1,0 +1,36 @@
+# OS & Editor
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Rust build artifacts
+rust/target/
+**/Cargo.lock
+
+# Flutter / Dart build artifacts
+app/build/
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/ios/Flutter/ephemeral/
+app/ios/Pods/
+app/ios/.symlinks/
+app/ios/Frameworks/
+app/android/.gradle/
+app/android/local.properties
+app/android/app/src/main/jniLibs/
+
+# Release output packages
+dist/
+
+# Runtime data & databases
+sod_data/
+*.db
+*.db-wal
+*.db-shm
+*.part
+certs/
+asset_cache/
+catalog_cache/

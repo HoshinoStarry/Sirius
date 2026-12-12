@@ -1,0 +1,26 @@
+[Unit]
+Description=Server of Dreams Standalone Rust Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/server-of-dreams
+Environment="SOD_DATA_DIR=/var/lib/server-of-dreams"
+Environment="SOD_WEB_DIR=/opt/server-of-dreams/web"
+Environment="SOD_HTTP_PORT=18080"
+Environment="SOD_HTTPS_PORT=18443"
+Environment="SOD_REALTIME_PORT=18444"
+Environment="SOD_DNS_ENABLED=true"
+Environment="SOD_DNS_PORT=5353"
+Environment="SOD_UNLOCK_ALL_MUSIC=true"
+# Uncomment and set for public VPS deployments:
+# Environment="SOD_ADMIN_TOKEN=replace-with-strong-token"
+# Environment="SOD_PUBLIC_IP=YOUR_SERVER_IP"
+ExecStart=/opt/server-of-dreams/sod-server serve
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
