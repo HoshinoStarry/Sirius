@@ -134,9 +134,13 @@ pub(crate) async fn process_chart_audio_conversion(
     audio_bytes: &[u8],
     audio_filename: &str,
 ) -> (String, String) {
-    let (charts_dir, custom_cmd) = {
+    let (charts_dir, custom_cmd, ugc_cfg) = {
         let cfg = st.config.read().await;
-        (cfg.custom_charts_dir(), cfg.criware_converter_cmd.clone())
+        (
+            cfg.custom_charts_dir(),
+            cfg.criware_converter_cmd.clone(),
+            cfg.ugc_storage.clone(),
+        )
     };
     let audio_dir = charts_dir.join("audio");
     if let Err(e) = std::fs::create_dir_all(&audio_dir) {
@@ -147,7 +151,8 @@ pub(crate) async fn process_chart_audio_conversion(
         return ("failed".to_string(), msg);
     }
     let safe_name = sanitize_audio_filename(audio_filename);
-    let src_path = audio_dir.join(format!("chart_{chart_id}_{safe_name}"));
+    let audio_fname = format!("chart_{chart_id}_{safe_name}");
+    let src_path = audio_dir.join(&audio_fname);
     if let Err(e) = std::fs::write(&src_path, audio_bytes) {
         let msg = e.to_string();
         let _ = st
@@ -155,6 +160,12 @@ pub(crate) async fn process_chart_audio_conversion(
             .update_custom_chart_audio(chart_id, "", "", "", "failed", &msg);
         return ("failed".to_string(), msg);
     }
+    crate::assets::ugc_storage::ugc_put_bytes_bg(
+        ugc_cfg.clone(),
+        format!("custom_charts/audio/{audio_fname}"),
+        audio_bytes.to_vec(),
+        None,
+    );
     let src_str = src_path.to_string_lossy().to_string();
     let out_dir = charts_dir.join("criware").join(chart_id.to_string());
     let src_clone = src_path.clone();
@@ -170,6 +181,26 @@ pub(crate) async fn process_chart_audio_conversion(
 
     match conv_res {
         Ok(Ok(res)) => {
+            if let Ok(acb_bytes) = tokio::fs::read(&res.acb_path).await {
+                if let Some(fname) = std::path::Path::new(&res.acb_path).file_name().and_then(|s| s.to_str()) {
+                    crate::assets::ugc_storage::ugc_put_bytes_bg(
+                        ugc_cfg.clone(),
+                        format!("custom_charts/criware/{chart_id}/{fname}"),
+                        acb_bytes,
+                        Some("application/octet-stream"),
+                    );
+                }
+            }
+            if let Ok(awb_bytes) = tokio::fs::read(&res.awb_path).await {
+                if let Some(fname) = std::path::Path::new(&res.awb_path).file_name().and_then(|s| s.to_str()) {
+                    crate::assets::ugc_storage::ugc_put_bytes_bg(
+                        ugc_cfg.clone(),
+                        format!("custom_charts/criware/{chart_id}/{fname}"),
+                        awb_bytes,
+                        Some("application/octet-stream"),
+                    );
+                }
+            }
             let _ = st.db.update_custom_chart_audio(
                 chart_id,
                 &src_str,
@@ -576,12 +607,13 @@ async fn upsert_custom_chart(
         });
     }
 
-    let charts_dir = st
-        .config
-        .read()
-        .await
-        .custom_charts_dir()
-        .join(music_id.to_string());
+    let (charts_dir, ugc_cfg) = {
+        let cfg = st.config.read().await;
+        (
+            cfg.custom_charts_dir().join(music_id.to_string()),
+            cfg.ugc_storage.clone(),
+        )
+    };
     if let Err(e) = std::fs::create_dir_all(&charts_dir) {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
@@ -589,6 +621,12 @@ async fn upsert_custom_chart(
         if let Err(e) = write_chart_cover_image(&charts_dir, cover_fname, &cover_bytes) {
             return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
         }
+        crate::assets::ugc_storage::ugc_put_bytes_bg(
+            ugc_cfg.clone(),
+            format!("custom_charts/{music_id}/{cover_fname}"),
+            cover_bytes.to_vec(),
+            None,
+        );
         true
     } else {
         false
@@ -618,6 +656,12 @@ async fn upsert_custom_chart(
         if let Err(e) = std::fs::write(&file_path, &entry.encrypted) {
             return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
+        crate::assets::ugc_storage::ugc_put_bytes_bg(
+            ugc_cfg.clone(),
+            format!("custom_charts/{music_id}/{}", entry.filename),
+            entry.encrypted.clone(),
+            Some("application/octet-stream"),
+        );
         if first_filename.is_empty() {
             first_filename = entry.filename.clone();
             first_diff = entry.difficulty;
@@ -868,6 +912,26 @@ async fn reconvert_custom_chart_audio(
             );
             {
                 let cfg_now = st.config.read().await;
+                if let Ok(acb_bytes) = tokio::fs::read(&res.acb_path).await {
+                    if let Some(fname) = std::path::Path::new(&res.acb_path).file_name().and_then(|s| s.to_str()) {
+                        crate::assets::ugc_storage::ugc_put_bytes_bg(
+                            cfg_now.ugc_storage.clone(),
+                            format!("custom_charts/criware/{id}/{fname}"),
+                            acb_bytes,
+                            Some("application/octet-stream"),
+                        );
+                    }
+                }
+                if let Ok(awb_bytes) = tokio::fs::read(&res.awb_path).await {
+                    if let Some(fname) = std::path::Path::new(&res.awb_path).file_name().and_then(|s| s.to_str()) {
+                        crate::assets::ugc_storage::ugc_put_bytes_bg(
+                            cfg_now.ugc_storage.clone(),
+                            format!("custom_charts/criware/{id}/{fname}"),
+                            awb_bytes,
+                            Some("application/octet-stream"),
+                        );
+                    }
+                }
                 crate::assets::custom_bundles::invalidate_custom_bundle_cache(&cfg_now, music_id);
             }
             bump_master_and_rebuild(&st).await;

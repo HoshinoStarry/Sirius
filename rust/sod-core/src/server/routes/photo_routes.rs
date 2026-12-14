@@ -115,15 +115,31 @@ async fn save_generated_photo(
     let photo_id = now_id.unwrap_or_else(|_| st.db.next_user_object_id(uid, "Photo").unwrap_or(1));
 
     let file_name = format!("u{uid}_p{photo_id}.png");
-    let photos_dir = st.config.read().await.photos_dir();
+    let (photos_dir, ugc_cfg) = {
+        let cfg = st.config.read().await;
+        (cfg.photos_dir(), cfg.ugc_storage.clone())
+    };
     let _ = tokio::fs::create_dir_all(&photos_dir).await;
     let img_bytes = extract_byte_vec(payload.get("image_data"));
     if !img_bytes.is_empty() {
         let _ = tokio::fs::write(photos_dir.join(&file_name), &img_bytes).await;
+        crate::assets::ugc_storage::ugc_put_bytes_bg(
+            ugc_cfg.clone(),
+            format!("photos/{file_name}"),
+            img_bytes,
+            Some("image/png"),
+        );
     }
     let thumb_bytes = extract_byte_vec(payload.get("thumbnail_image_data"));
     if !thumb_bytes.is_empty() {
-        let _ = tokio::fs::write(photos_dir.join(format!("thumb_{file_name}")), &thumb_bytes).await;
+        let thumb_name = format!("thumb_{file_name}");
+        let _ = tokio::fs::write(photos_dir.join(&thumb_name), &thumb_bytes).await;
+        crate::assets::ugc_storage::ugc_put_bytes_bg(
+            ugc_cfg,
+            format!("photos/{thumb_name}"),
+            thumb_bytes,
+            Some("image/png"),
+        );
     }
     let meta_json = json!({
         "rarity": rarity,

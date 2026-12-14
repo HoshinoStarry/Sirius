@@ -220,6 +220,28 @@ impl Default for S3AssetConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UgcStorageConfig {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub auth_token: String,
+    pub public_base_url: String,
+    pub allow_insecure_tls: bool,
+}
+
+impl Default for UgcStorageConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: String::new(),
+            auth_token: String::new(),
+            public_base_url: String::new(),
+            allow_insecure_tls: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameConstants {
     #[serde(default = "default_rank_xp")]
     pub rank_xp_per_stamina: f64,
@@ -345,6 +367,9 @@ pub struct AppConfig {
     /// Optional S3 / R2 / MinIO / OSS unpacked asset storage backend
     #[serde(default)]
     pub s3_assets: S3AssetConfig,
+    /// Optional Cloudflare R2 UGC storage backend (custom_charts, static_uploads, photos)
+    #[serde(default)]
+    pub ugc_storage: UgcStorageConfig,
     /// Optional external Criware audio converter command ({input}, {acb}, {awb}, {music_id})
     #[serde(default)]
     pub criware_converter_cmd: String,
@@ -500,6 +525,7 @@ impl AppConfig {
             disable_zip_streaming: false,
             webdav_assets: WebDavAssetConfig::default(),
             s3_assets: S3AssetConfig::default(),
+            ugc_storage: UgcStorageConfig::default(),
             criware_converter_cmd: String::new(),
             require_web_takeover_login: false,
             github_mirror: default_github_mirror(),

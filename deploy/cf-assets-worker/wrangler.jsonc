@@ -1,0 +1,30 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "sod-assets",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-14",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "routes": [
+    {
+      "pattern": "sod-assets.hoshino.games",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "./staging",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "r2_buckets": [
+    {
+      "binding": "UGC_BUCKET",
+      "bucket_name": "sod-ugc"
+    }
+  ]
+}

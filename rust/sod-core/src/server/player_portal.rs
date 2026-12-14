@@ -3532,6 +3532,12 @@ async fn me_submit_chart(
         if let Err(e) = write_chart_cover_image(&charts_dir, cover_fname, &cover_bytes) {
             return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
         }
+        crate::assets::ugc_storage::ugc_put_bytes_bg(
+            cfg.ugc_storage.clone(),
+            format!("custom_charts/{music_id}/{cover_fname}"),
+            cover_bytes.to_vec(),
+            None,
+        );
         true
     } else {
         false
@@ -3552,6 +3558,12 @@ async fn me_submit_chart(
         if let Err(e) = std::fs::write(&file_path, &entry.encrypted) {
             return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
+        crate::assets::ugc_storage::ugc_put_bytes_bg(
+            cfg.ugc_storage.clone(),
+            format!("custom_charts/{music_id}/{}", entry.filename),
+            entry.encrypted.clone(),
+            Some("application/octet-stream"),
+        );
         if first_filename.is_empty() {
             first_filename = entry.filename.clone();
         }

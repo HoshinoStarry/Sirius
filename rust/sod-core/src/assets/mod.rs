@@ -10,5 +10,6 @@ pub mod remote_storage;
 pub mod routes;
 pub mod spookyhash;
 pub mod streamer;
+pub mod ugc_storage;
 pub mod unity_ab;
 pub mod zip_parser;

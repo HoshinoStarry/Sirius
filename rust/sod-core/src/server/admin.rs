@@ -585,6 +585,9 @@ fn redacted_config(mut cfg: AppConfig) -> AppConfig {
     if !cfg.s3_assets.secret_access_key.is_empty() {
         cfg.s3_assets.secret_access_key = "***".to_string();
     }
+    if !cfg.ugc_storage.auth_token.is_empty() {
+        cfg.ugc_storage.auth_token = "***".to_string();
+    }
     cfg
 }
 
@@ -643,6 +646,12 @@ async fn admin_set_config(
             } else if k == "s3_assets" {
                 if let Some(dst) = base_map.get_mut("s3_assets") {
                     merge_json_object(dst, v, Some("secret_access_key"));
+                } else {
+                    base_map.insert(k.clone(), v.clone());
+                }
+            } else if k == "ugc_storage" {
+                if let Some(dst) = base_map.get_mut("ugc_storage") {
+                    merge_json_object(dst, v, Some("auth_token"));
                 } else {
                     base_map.insert(k.clone(), v.clone());
                 }

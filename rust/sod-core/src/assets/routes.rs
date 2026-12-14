@@ -361,7 +361,16 @@ async fn asset_notation(
     // 1) Approved & enabled custom chart DB override
     if let Ok(mid) = music_id.parse::<i64>() {
         if let Ok(Some(custom)) = st.db.find_enabled_custom_chart(mid, &filename) {
-            if let Ok(bytes) = tokio::fs::read(&custom.file_path).await {
+            let custom_path = Path::new(&custom.file_path);
+            let r2_key = crate::assets::ugc_storage::relative_ugc_key(
+                &cfg.custom_charts_dir(),
+                custom_path,
+                "custom_charts",
+            )
+            .unwrap_or_else(|| format!("custom_charts/{mid}/{filename}"));
+            if let Some(bytes) =
+                crate::assets::ugc_storage::ugc_read_local_or_r2(&cfg, custom_path, &r2_key).await
+            {
                 let mut headers = HeaderMap::new();
                 headers.insert(
                     header::CONTENT_TYPE,
@@ -563,19 +572,29 @@ fn image_mime_for_path(path_or_name: &str) -> &'static str {
     }
 }
 
-async fn try_read_static_upload_file(static_dir: &Path, candidate_rel: &str) -> Option<(Vec<u8>, String)> {
+async fn try_read_static_upload_file(
+    cfg: &AppConfig,
+    static_dir: &Path,
+    candidate_rel: &str,
+) -> Option<(Vec<u8>, String)> {
     let rel = candidate_rel.trim_start_matches('/');
     if rel.is_empty() {
         return None;
     }
     let raw_path = resolve_safe_rel(static_dir, rel)?;
-    if let Ok(bytes) = tokio::fs::read(&raw_path).await {
+    let r2_raw_key = format!("static_uploads/{rel}");
+    if let Some(bytes) =
+        crate::assets::ugc_storage::ugc_read_local_or_r2(cfg, &raw_path, &r2_raw_key).await
+    {
         return Some((bytes, rel.to_string()));
     }
     let lower_rel = rel.to_ascii_lowercase();
     if !lower_rel.ends_with(".gz") {
         if let Some(gz_path) = resolve_safe_rel(static_dir, &format!("{rel}.gz")) {
-            if let Ok(gz_bytes) = tokio::fs::read(&gz_path).await {
+            let r2_gz_key = format!("static_uploads/{rel}.gz");
+            if let Some(gz_bytes) =
+                crate::assets::ugc_storage::ugc_read_local_or_r2(cfg, &gz_path, &r2_gz_key).await
+            {
                 let mut dec = flate2::read::GzDecoder::new(&gz_bytes[..]);
                 let mut out = Vec::new();
                 if dec.read_to_end(&mut out).is_ok() {
@@ -618,7 +637,7 @@ async fn serve_static_upload(
 ) -> Response {
     let cfg = st.config.read().await.clone();
     let static_dir = cfg.static_uploads_dir();
-    if let Some((bytes, matched_name)) = try_read_static_upload_file(&static_dir, &filepath).await {
+    if let Some((bytes, matched_name)) = try_read_static_upload_file(&cfg, &static_dir, &filepath).await {
         let mut headers = HeaderMap::new();
         headers.insert(
             header::CONTENT_TYPE,
@@ -714,7 +733,7 @@ async fn asset_static_content(
         for cand in &candidates {
             let cl = cand.to_ascii_lowercase();
             if cl.ends_with(".astc.gz") || cl.ends_with(".astc") {
-                if let Some((bytes, matched)) = try_read_static_upload_file(&static_dir, cand).await {
+                if let Some((bytes, matched)) = try_read_static_upload_file(&cfg, &static_dir, cand).await {
                     if wants_astc_gz && matched.to_ascii_lowercase().ends_with(".astc.gz") {
                         return octet_or_image_response(bytes, "banner.astc.gz");
                     }
@@ -728,13 +747,20 @@ async fn asset_static_content(
         for cand in &candidates {
             let cl = cand.to_ascii_lowercase();
             if cl.ends_with(".png") || cl.ends_with(".jpg") || cl.ends_with(".jpeg") || cl.ends_with(".webp") {
-                if let Some((img_bytes, matched)) = try_read_static_upload_file(&static_dir, cand).await {
+                if let Some((img_bytes, matched)) = try_read_static_upload_file(&cfg, &static_dir, cand).await {
                     if let Ok(astc_gz) =
                         crate::assets::astc_encode::encode_image_bytes_to_astc_gz(&img_bytes, 1024)
                     {
                         if let Some(stem_end) = matched.rfind('.') {
                             let stem = &matched[..stem_end];
-                            let _ = tokio::fs::write(static_dir.join(format!("{stem}.astc.gz")), &astc_gz).await;
+                            let astc_name = format!("{stem}.astc.gz");
+                            let _ = tokio::fs::write(static_dir.join(&astc_name), &astc_gz).await;
+                            crate::assets::ugc_storage::ugc_put_bytes_bg(
+                                cfg.ugc_storage.clone(),
+                                format!("static_uploads/{astc_name}"),
+                                astc_gz.clone(),
+                                Some("application/octet-stream"),
+                            );
                         }
                         if wants_astc_gz {
                             return octet_or_image_response(astc_gz, "banner.astc.gz");
@@ -781,7 +807,7 @@ async fn asset_static_content(
         if cl.ends_with(".astc.gz") || cl.ends_with(".astc") {
             continue;
         }
-        if let Some((bytes, matched_name)) = try_read_static_upload_file(&static_dir, cand).await {
+        if let Some((bytes, matched_name)) = try_read_static_upload_file(&cfg, &static_dir, cand).await {
             return octet_or_image_response(bytes, &matched_name);
         }
     }
@@ -818,21 +844,26 @@ async fn asset_photo_content(
     State(st): State<AssetRouterState>,
     AxumPath(filepath): AxumPath<String>,
 ) -> Response {
-    let photos_dir = st.config.read().await.photos_dir();
+    let cfg = st.config.read().await.clone();
+    let photos_dir = cfg.photos_dir();
     let rel = filepath.trim_start_matches('/');
     let stripped = rel.strip_prefix("photos/").unwrap_or(rel);
     let bytes = if let Some(p) = resolve_safe_rel(&photos_dir, rel) {
-        tokio::fs::read(&p).await.ok()
+        let r2_key = format!("photos/{rel}");
+        crate::assets::ugc_storage::ugc_read_local_or_r2(&cfg, &p, &r2_key).await
     } else {
         None
     };
     let bytes = match bytes {
         Some(b) => b,
         None => match resolve_safe_rel(&photos_dir, stripped) {
-            Some(p) => match tokio::fs::read(&p).await {
-                Ok(b) => b,
-                Err(_) => return StatusCode::NOT_FOUND.into_response(),
-            },
+            Some(p) => {
+                let r2_key = format!("photos/{stripped}");
+                match crate::assets::ugc_storage::ugc_read_local_or_r2(&cfg, &p, &r2_key).await {
+                    Some(b) => b,
+                    None => return StatusCode::NOT_FOUND.into_response(),
+                }
+            }
             None => return StatusCode::BAD_REQUEST.into_response(),
         },
     };
@@ -1050,7 +1081,23 @@ async fn asset_production(
             if let Ok(Some((acb_path, awb_path))) = st.db.find_approved_chart_audio_by_music(music_id) {
                 let target = if ext == "acb" { acb_path } else { awb_path };
                 if !target.trim().is_empty() {
-                    if let Ok(bytes) = tokio::fs::read(target.trim()).await {
+                    let target_path = Path::new(target.trim());
+                    let r2_key = crate::assets::ugc_storage::relative_ugc_key(
+                        &cfg.custom_charts_dir(),
+                        target_path,
+                        "custom_charts",
+                    )
+                    .unwrap_or_else(|| {
+                        let fname = target_path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("audio");
+                        format!("custom_charts/{music_id}/{fname}")
+                    });
+                    if let Some(bytes) =
+                        crate::assets::ugc_storage::ugc_read_local_or_r2(&cfg, target_path, &r2_key)
+                            .await
+                    {
                         let md5 = content_md5(&bytes);
                         st.logs.info(
                             "assets",

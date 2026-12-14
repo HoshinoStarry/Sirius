@@ -1,0 +1,82 @@
+name: Deploy Game Static Assets to Cloudflare
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_repo:
+        description: Source GitHub repository containing unpacked asset ZIPs
+        required: true
+        default: Ryota537/asset-of-dreams
+      release_tag:
+        description: Release tag to pull asset ZIPs from
+        required: true
+        default: 1.96.0-7
+      dry_run:
+        description: Build and run wrangler deploy --dry-run without uploading
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-cf-assets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/share/swift || true
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Worker dependencies
+        working-directory: deploy/cf-assets-worker
+        run: npm ci || npm install
+
+      - name: Stream and deduplicate assets from GitHub Release
+        working-directory: deploy/cf-assets-worker
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/build_from_github.py \
+            --repo "${{ inputs.release_repo }}" \
+            --tag "${{ inputs.release_tag }}" \
+            --staging ./staging \
+            --manifest-out ./src/manifest.generated.ts \
+            --work-dir "${{ runner.temp }}/sod-gh-work"
+          df -h
+
+      - name: Typecheck and test Worker
+        working-directory: deploy/cf-assets-worker
+        run: |
+          npx wrangler types
+          npm run typecheck
+          npm test
+
+      - name: Deploy Worker Static Assets to Cloudflare
+        working-directory: deploy/cf-assets-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            npx wrangler deploy --dry-run
+          else
+            npx wrangler deploy
+          fi
+
+      - name: Verify live edge health
+        if: ${{ !inputs.dry_run }}
+        run: |
+          curl -fsS https://sod-assets.hoshino.games/healthz
+          echo ""

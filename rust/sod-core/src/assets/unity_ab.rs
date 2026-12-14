@@ -956,17 +956,13 @@ pub async fn render_game_image_png(
         if let Ok(mid) = clean_id.parse::<i64>() {
             let charts = db.list_custom_charts().unwrap_or_default();
             if charts.iter().any(|c| c.music_id == mid) {
-                let p_png = cfg.custom_charts_dir().join(mid.to_string()).join("cover.png");
-                if let Ok(b) = tokio::fs::read(&p_png).await {
-                    return Some(b);
-                }
-                let p_jpg = cfg.custom_charts_dir().join(mid.to_string()).join("cover.jpg");
-                if let Ok(b) = tokio::fs::read(&p_jpg).await {
-                    return Some(b);
-                }
-                let p_webp = cfg.custom_charts_dir().join(mid.to_string()).join("cover.webp");
-                if let Ok(b) = tokio::fs::read(&p_webp).await {
-                    return Some(b);
+                let chart_dir = cfg.custom_charts_dir().join(mid.to_string());
+                for name in ["cover.png", "cover.jpg", "cover.webp"] {
+                    let p = chart_dir.join(name);
+                    let key = format!("custom_charts/{mid}/{name}");
+                    if let Some(b) = crate::assets::ugc_storage::ugc_read_local_or_r2(cfg, &p, &key).await {
+                        return Some(b);
+                    }
                 }
             }
         }

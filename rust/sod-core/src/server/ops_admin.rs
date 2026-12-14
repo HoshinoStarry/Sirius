@@ -995,7 +995,10 @@ async fn upload_static_media(
         Ok(b) => b,
         Err(e) => return err_resp(StatusCode::BAD_REQUEST, format!("invalid base64: {e}")),
     };
-    let dir = st.config.read().await.static_uploads_dir();
+    let (dir, ugc_cfg) = {
+        let cfg = st.config.read().await;
+        (cfg.static_uploads_dir(), cfg.ugc_storage.clone())
+    };
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
@@ -1003,6 +1006,12 @@ async fn upload_static_media(
     if let Err(e) = std::fs::write(&raw_path, &raw) {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
+    crate::assets::ugc_storage::ugc_put_bytes_bg(
+        ugc_cfg.clone(),
+        format!("static_uploads/{safe_name}"),
+        raw.clone(),
+        None,
+    );
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     if let Err(e) = encoder.write_all(&raw) {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
@@ -1011,10 +1020,17 @@ async fn upload_static_media(
         Ok(b) => b,
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    let gz_path = dir.join(format!("{safe_name}.gz"));
+    let gz_name = format!("{safe_name}.gz");
+    let gz_path = dir.join(&gz_name);
     if let Err(e) = std::fs::write(&gz_path, &gz_bytes) {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
+    crate::assets::ugc_storage::ugc_put_bytes_bg(
+        ugc_cfg.clone(),
+        format!("static_uploads/{gz_name}"),
+        gz_bytes.clone(),
+        Some("application/octet-stream"),
+    );
 
     // Pre-encode companion <stem>.astc.gz for official iOS/Android StaticImageLoader
     let lower_name = safe_name.to_ascii_lowercase();
@@ -1026,9 +1042,17 @@ async fn upload_static_media(
         match crate::assets::astc_encode::encode_image_bytes_to_astc_gz(&raw, 1024) {
             Ok(astc_gz) => {
                 astc_gz_size = astc_gz.len();
-                let astc_path = dir.join(format!("{stem}.astc.gz"));
+                let astc_name = format!("{stem}.astc.gz");
+                let astc_path = dir.join(&astc_name);
                 if let Err(e) = std::fs::write(&astc_path, &astc_gz) {
                     st.logs.warn("admin", format!("写入 {stem}.astc.gz 失败: {e}"));
+                } else {
+                    crate::assets::ugc_storage::ugc_put_bytes_bg(
+                        ugc_cfg.clone(),
+                        format!("static_uploads/{astc_name}"),
+                        astc_gz,
+                        Some("application/octet-stream"),
+                    );
                 }
             }
             Err(e) => {
@@ -1062,20 +1086,39 @@ async fn delete_static_media(State(st): State<AppState>, Path(name): Path<String
     let Some(safe_name) = sanitize_media_filename(&name) else {
         return err_resp(StatusCode::BAD_REQUEST, "invalid file name");
     };
-    let dir = st.config.read().await.static_uploads_dir();
+    let (dir, ugc_cfg) = {
+        let cfg = st.config.read().await;
+        (cfg.static_uploads_dir(), cfg.ugc_storage.clone())
+    };
     let raw_path = dir.join(&safe_name);
     let gz_path = dir.join(format!("{safe_name}.gz"));
-    if !raw_path.is_file() && !gz_path.is_file() {
+    if !raw_path.is_file() && !gz_path.is_file() && !ugc_cfg.enabled {
         return err_resp(StatusCode::NOT_FOUND, "static media file not found");
     }
     let _ = std::fs::remove_file(&raw_path);
     let _ = std::fs::remove_file(&gz_path);
+    crate::assets::ugc_storage::ugc_delete_bg(
+        ugc_cfg.clone(),
+        format!("static_uploads/{safe_name}"),
+    );
+    crate::assets::ugc_storage::ugc_delete_bg(
+        ugc_cfg.clone(),
+        format!("static_uploads/{safe_name}.gz"),
+    );
     let lower_name = safe_name.to_ascii_lowercase();
     for ext in [".png", ".jpg", ".jpeg", ".webp"] {
         if lower_name.ends_with(ext) && safe_name.len() > ext.len() {
             let stem = &safe_name[..safe_name.len() - ext.len()];
             let _ = std::fs::remove_file(dir.join(format!("{stem}.astc.gz")));
             let _ = std::fs::remove_file(dir.join(format!("{stem}.astc")));
+            crate::assets::ugc_storage::ugc_delete_bg(
+                ugc_cfg.clone(),
+                format!("static_uploads/{stem}.astc.gz"),
+            );
+            crate::assets::ugc_storage::ugc_delete_bg(
+                ugc_cfg,
+                format!("static_uploads/{stem}.astc"),
+            );
             break;
         }
     }

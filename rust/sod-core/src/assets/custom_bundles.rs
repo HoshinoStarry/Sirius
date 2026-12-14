@@ -58,15 +58,55 @@ pub fn find_custom_cover_file(cfg: &AppConfig, music_id: i64) -> Option<PathBuf>
     None
 }
 
+async fn find_custom_cover_bytes(cfg: &AppConfig, music_id: i64) -> Option<(PathBuf, Vec<u8>)> {
+    let dir = cfg.custom_charts_dir().join(music_id.to_string());
+    for name in ["cover.png", "cover.jpg", "cover.jpeg", "cover.webp"] {
+        let p = dir.join(name);
+        if p.is_file() {
+            if let Ok(b) = tokio::fs::read(&p).await {
+                if !b.is_empty() {
+                    return Some((p, b));
+                }
+            }
+        }
+    }
+    if cfg.ugc_storage.enabled {
+        for name in ["cover.png", "cover.jpg", "cover.jpeg", "cover.webp"] {
+            let p = dir.join(name);
+            let r2_key = format!("custom_charts/{music_id}/{name}");
+            if let Some(b) = crate::assets::ugc_storage::ugc_read_local_or_r2(cfg, &p, &r2_key).await {
+                return Some((p, b));
+            }
+        }
+    }
+    None
+}
+
 pub fn invalidate_custom_bundle_cache(cfg: &AppConfig, music_id: i64) {
     let dir = cfg.custom_charts_dir().join(music_id.to_string());
     for plat in ["ios", "android"] {
-        let _ = std::fs::remove_file(dir.join(format!("jacket_{plat}_{music_id}.bundle")));
-        let _ = std::fs::remove_file(dir.join(format!("music_wrap_{plat}_{music_id}.bundle")));
-        let _ = std::fs::remove_file(dir.join(format!("musicpreview_wrap_{plat}_{music_id}.bundle")));
+        for fname in [
+            format!("jacket_{plat}_{music_id}.bundle"),
+            format!("music_wrap_{plat}_{music_id}.bundle"),
+            format!("musicpreview_wrap_{plat}_{music_id}.bundle"),
+        ] {
+            let _ = std::fs::remove_file(dir.join(&fname));
+            crate::assets::ugc_storage::ugc_delete_bg(
+                cfg.ugc_storage.clone(),
+                format!("custom_charts/{music_id}/{fname}"),
+            );
+        }
     }
-    let _ = std::fs::remove_file(dir.join(format!("music_{music_id}.acb.bundle")));
-    let _ = std::fs::remove_file(dir.join(format!("musicpreview_{music_id}.acb.bundle")));
+    for fname in [
+        format!("music_{music_id}.acb.bundle"),
+        format!("musicpreview_{music_id}.acb.bundle"),
+    ] {
+        let _ = std::fs::remove_file(dir.join(&fname));
+        crate::assets::ugc_storage::ugc_delete_bg(
+            cfg.ugc_storage.clone(),
+            format!("custom_charts/{music_id}/{fname}"),
+        );
+    }
 }
 
 async fn load_template_asset(
@@ -100,13 +140,15 @@ pub async fn ensure_custom_jacket_bundle(
     } else {
         "ios"
     };
-    let cover_path = find_custom_cover_file(cfg, music_id)?;
+    let (cover_path, cover_bytes) = find_custom_cover_bytes(cfg, music_id).await?;
     let out_dir = cfg.custom_charts_dir().join(music_id.to_string());
-    let cache_path = out_dir.join(format!("jacket_{plat}_{music_id}.bundle"));
+    let cache_fname = format!("jacket_{plat}_{music_id}.bundle");
+    let cache_path = out_dir.join(&cache_fname);
+    let r2_cache_key = format!("custom_charts/{music_id}/{cache_fname}");
     let bundle_name = custom_hex32(&format!("sod-jacket-bnd-{music_id}"));
 
     if is_cache_fresh(&cache_path, &cover_path) {
-        if let Ok(bytes) = tokio::fs::read(&cache_path).await {
+        if let Some(bytes) = crate::assets::ugc_storage::ugc_read_local_or_r2(cfg, &cache_path, &r2_cache_key).await {
             if !bytes.is_empty() {
                 return Some(CustomBundleData {
                     md5_hex: md5_hex_lower(&bytes),
@@ -126,7 +168,6 @@ pub async fn ensure_custom_jacket_bundle(
         "jacket_assets_jacket/1.bundle",
     )
     .await?;
-    let cover_bytes = tokio::fs::read(&cover_path).await.ok()?;
 
     let built = tokio::task::spawn_blocking(move || {
         build_custom_jacket_bundle(&tmpl, &cover_bytes, music_id)
@@ -138,6 +179,12 @@ pub async fn ensure_custom_jacket_bundle(
     let (packed_bytes, packed_bnd_name) = built;
     let _ = tokio::fs::create_dir_all(&out_dir).await;
     let _ = tokio::fs::write(&cache_path, &packed_bytes).await;
+    crate::assets::ugc_storage::ugc_put_bytes_bg(
+        cfg.ugc_storage.clone(),
+        r2_cache_key,
+        packed_bytes.clone(),
+        Some("application/octet-stream"),
+    );
 
     Some(CustomBundleData {
         md5_hex: md5_hex_lower(&packed_bytes),
@@ -147,7 +194,8 @@ pub async fn ensure_custom_jacket_bundle(
     })
 }
 
-fn find_or_convert_awb_path(cfg: &AppConfig, db: &Db, music_id: i64) -> Option<PathBuf> {
+async fn find_or_convert_awb_path(cfg: &AppConfig, db: &Db, music_id: i64) -> Option<PathBuf> {
+    let charts_root = cfg.custom_charts_dir();
     if let Ok(Some((_, awb_path))) = db.find_approved_chart_audio_by_music(music_id) {
         let trimmed = awb_path.trim();
         if !trimmed.is_empty() {
@@ -155,12 +203,29 @@ fn find_or_convert_awb_path(cfg: &AppConfig, db: &Db, music_id: i64) -> Option<P
             if p.is_file() {
                 return Some(p);
             }
+            if let Some(r2_key) = crate::assets::ugc_storage::relative_ugc_key(&charts_root, &p, "custom_charts") {
+                if crate::assets::ugc_storage::ugc_read_local_or_r2(cfg, &p, &r2_key)
+                    .await
+                    .is_some()
+                {
+                    return Some(p);
+                }
+            }
         }
     }
-    let charts_dir = cfg.custom_charts_dir().join(music_id.to_string());
+    let charts_dir = charts_root.join(music_id.to_string());
     let default_awb = charts_dir.join(format!("Music_{music_id}.awb"));
     if default_awb.is_file() {
         return Some(default_awb);
+    }
+    if cfg.ugc_storage.enabled {
+        let r2_key = format!("custom_charts/{music_id}/Music_{music_id}.awb");
+        if crate::assets::ugc_storage::ugc_read_local_or_r2(cfg, &default_awb, &r2_key)
+            .await
+            .is_some()
+        {
+            return Some(default_awb);
+        }
     }
     // Check if an audio source file exists without converted .awb
     if let Ok(entries) = std::fs::read_dir(&charts_dir) {
@@ -206,25 +271,31 @@ pub async fn ensure_custom_cri_bundles(
     } else {
         "ios"
     };
-    let awb_path = find_or_convert_awb_path(cfg, db, music_id)?;
+    let awb_path = find_or_convert_awb_path(cfg, db, music_id).await?;
     let out_dir = cfg.custom_charts_dir().join(music_id.to_string());
     let tag = if is_preview { "preview" } else { "music" };
     let acb_bundle_name = custom_hex32(&format!("sod-{tag}-acb-{music_id}"));
     let wrap_bundle_name = custom_hex32(&format!("sod-{tag}-wrap-{music_id}"));
 
-    let acb_cache_path = out_dir.join(if is_preview {
+    let acb_cache_fname = if is_preview {
         format!("musicpreview_{music_id}.acb.bundle")
     } else {
         format!("music_{music_id}.acb.bundle")
-    });
-    let wrap_cache_path = out_dir.join(if is_preview {
+    };
+    let wrap_cache_fname = if is_preview {
         format!("musicpreview_wrap_{plat}_{music_id}.bundle")
     } else {
         format!("music_wrap_{plat}_{music_id}.bundle")
-    });
+    };
+    let acb_cache_path = out_dir.join(&acb_cache_fname);
+    let wrap_cache_path = out_dir.join(&wrap_cache_fname);
+    let acb_r2_key = format!("custom_charts/{music_id}/{acb_cache_fname}");
+    let wrap_r2_key = format!("custom_charts/{music_id}/{wrap_cache_fname}");
 
     let acb_bytes = if is_cache_fresh(&acb_cache_path, &awb_path) {
         tokio::fs::read(&acb_cache_path).await.ok()
+    } else if !acb_cache_path.is_file() && cfg.ugc_storage.enabled {
+        crate::assets::ugc_storage::ugc_read_local_or_r2(cfg, &acb_cache_path, &acb_r2_key).await
     } else {
         None
     };
@@ -249,12 +320,20 @@ pub async fn ensure_custom_cri_bundles(
             .ok()?;
             let _ = tokio::fs::create_dir_all(&out_dir).await;
             let _ = tokio::fs::write(&acb_cache_path, &built_acb).await;
+            crate::assets::ugc_storage::ugc_put_bytes_bg(
+                cfg.ugc_storage.clone(),
+                acb_r2_key,
+                built_acb.clone(),
+                Some("application/octet-stream"),
+            );
             built_acb
         }
     };
 
     let wrap_bytes = if is_cache_fresh(&wrap_cache_path, &awb_path) {
         tokio::fs::read(&wrap_cache_path).await.ok()
+    } else if !wrap_cache_path.is_file() && cfg.ugc_storage.enabled {
+        crate::assets::ugc_storage::ugc_read_local_or_r2(cfg, &wrap_cache_path, &wrap_r2_key).await
     } else {
         None
     };
@@ -278,6 +357,12 @@ pub async fn ensure_custom_cri_bundles(
             .ok()?;
             let _ = tokio::fs::create_dir_all(&out_dir).await;
             let _ = tokio::fs::write(&wrap_cache_path, &built_wrap.0).await;
+            crate::assets::ugc_storage::ugc_put_bytes_bg(
+                cfg.ugc_storage.clone(),
+                wrap_r2_key,
+                built_wrap.0.clone(),
+                Some("application/octet-stream"),
+            );
             built_wrap
         }
     };
