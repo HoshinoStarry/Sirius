@@ -40,11 +40,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _keyCtrl = TextEditingController();
   final _maintMsgCtrl = TextEditingController();
 
-  // GameConstants controllers (Web Admin)
+  // Server & network controllers
+  final _bindAddrCtrl = TextEditingController(text: '0.0.0.0');
+  final _httpPortCtrl = TextEditingController(text: '18080');
+  final _httpsPortCtrl = TextEditingController(text: '18443');
+  final _rtPortCtrl = TextEditingController(text: '18444');
+  final _proxyPortCtrl = TextEditingController(text: '18888');
+  final _lanIpCtrl = TextEditingController();
+  final _lanDnsPortCtrl = TextEditingController(text: '5354');
+  final _dnsUpstreamCtrl = TextEditingController();
+  final _localAssetsDirCtrl = TextEditingController();
+  final _dbUrlCtrl = TextEditingController();
+  final _dataDirCtrl = TextEditingController();
+  String _dbKind = 'sqlite';
+
+  // GameConstants & version controllers (Web Admin)
   final _rankXpCtrl = TextEditingController(text: '4.5');
+  final _staminaSecCtrl = TextEditingController(text: '300');
   final _lessonStarCtrl = TextEditingController(text: '250');
   final _lessonXpCtrl = TextEditingController(text: '1500');
   final _courseFreeCtrl = TextEditingController(text: '2');
+  final _serverVerCtrl = TextEditingController();
+  final _assetVerCtrl = TextEditingController();
+  final _masterTsCtrl = TextEditingController();
 
   // PlayerPortalConfig controllers (Web Admin)
   final _portalTitleCtrl = TextEditingController(text: 'Sirius');
@@ -80,6 +98,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _swTestCtrl = TextEditingController();
   Map<String, dynamic>? _swTestResult;
 
+  // Email verification & Turnstile (Web Admin)
+  bool _emailEnabled = false;
+  bool _emailRequireReg = true;
+  String _emailProvider = 'smtp';
+  String _emailSmtpTls = 'tls';
+  final _emailSmtpHostCtrl = TextEditingController();
+  final _emailSmtpPortCtrl = TextEditingController(text: '465');
+  final _emailSmtpUserCtrl = TextEditingController();
+  final _emailSmtpPassCtrl = TextEditingController();
+  final _emailHttpEndpointCtrl = TextEditingController();
+  final _emailHttpKeyCtrl = TextEditingController();
+  final _emailFromEmailCtrl = TextEditingController();
+  final _emailFromNameCtrl = TextEditingController(text: 'Sirius');
+  final _emailDomainsCtrl = TextEditingController();
+  final _emailTestToCtrl = TextEditingController();
+  final _emailTtlCtrl = TextEditingController(text: '600');
+  final _emailCooldownCtrl = TextEditingController(text: '60');
+  final _emailMaxPerEmailCtrl = TextEditingController(text: '8');
+  final _emailMaxPerIpCtrl = TextEditingController(text: '30');
+  final _emailMaxAttemptsCtrl = TextEditingController(text: '5');
+  bool _emailTesting = false;
+
+  bool _turnstileEnabled = false;
+  final _turnstileSiteKeyCtrl = TextEditingController();
+  final _turnstileSecretKeyCtrl = TextEditingController();
+  final _turnstileHostsCtrl = TextEditingController();
+
   @override
   void initState() {
     super.initState();
@@ -94,10 +139,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _certCtrl.dispose();
     _keyCtrl.dispose();
     _maintMsgCtrl.dispose();
+    _bindAddrCtrl.dispose();
+    _httpPortCtrl.dispose();
+    _httpsPortCtrl.dispose();
+    _rtPortCtrl.dispose();
+    _proxyPortCtrl.dispose();
+    _lanIpCtrl.dispose();
+    _lanDnsPortCtrl.dispose();
+    _dnsUpstreamCtrl.dispose();
+    _localAssetsDirCtrl.dispose();
+    _dbUrlCtrl.dispose();
+    _dataDirCtrl.dispose();
     _rankXpCtrl.dispose();
+    _staminaSecCtrl.dispose();
     _lessonStarCtrl.dispose();
     _lessonXpCtrl.dispose();
     _courseFreeCtrl.dispose();
+    _serverVerCtrl.dispose();
+    _assetVerCtrl.dispose();
+    _masterTsCtrl.dispose();
     _portalTitleCtrl.dispose();
     _portalLogoUrlCtrl.dispose();
     _portalNoticeCtrl.dispose();
@@ -111,6 +171,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _swWordCtrl.dispose();
     _swWhiteCtrl.dispose();
     _swTestCtrl.dispose();
+    _emailSmtpHostCtrl.dispose();
+    _emailSmtpPortCtrl.dispose();
+    _emailSmtpUserCtrl.dispose();
+    _emailSmtpPassCtrl.dispose();
+    _emailHttpEndpointCtrl.dispose();
+    _emailHttpKeyCtrl.dispose();
+    _emailFromEmailCtrl.dispose();
+    _emailFromNameCtrl.dispose();
+    _emailDomainsCtrl.dispose();
+    _emailTestToCtrl.dispose();
+    _emailTtlCtrl.dispose();
+    _emailCooldownCtrl.dispose();
+    _emailMaxPerEmailCtrl.dispose();
+    _emailMaxPerIpCtrl.dispose();
+    _emailMaxAttemptsCtrl.dispose();
+    _turnstileSiteKeyCtrl.dispose();
+    _turnstileSecretKeyCtrl.dispose();
+    _turnstileHostsCtrl.dispose();
     super.dispose();
   }
 
@@ -128,6 +206,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _ghMirrorCtrl.text = (cfg['github_mirror'] ?? '').toString();
       _cacheMaxCtrl.text = (cfg['asset_cache_max_mb'] ?? 512).toString();
       _maintMsgCtrl.text = (cfg['maintenance_message'] ?? '').toString();
+      _bindAddrCtrl.text = (cfg['bind_addr'] ?? '0.0.0.0').toString();
+      _httpPortCtrl.text = (cfg['http_port'] ?? 18080).toString();
+      _httpsPortCtrl.text = (cfg['https_port'] ?? 18443).toString();
+      _rtPortCtrl.text = (cfg['realtime_port'] ?? 18444).toString();
+      _proxyPortCtrl.text = (cfg['proxy_port'] ?? 18888).toString();
+      _lanIpCtrl.text = (cfg['lan_ip_override'] ?? '').toString();
+      _lanDnsPortCtrl.text = (cfg['lan_dns_port'] ?? 5354).toString();
+      _dnsUpstreamCtrl.text = (cfg['dns_upstream'] ?? '').toString();
+      _localAssetsDirCtrl.text = (cfg['local_assets_dir'] ?? '').toString();
+      final dbUrl = (cfg['database_url'] ?? '').toString().trim();
+      _dbUrlCtrl.text = dbUrl;
+      _dbKind = dbUrl.toLowerCase().startsWith('mysql://') ? 'mysql' : 'sqlite';
+      _dataDirCtrl.text = (cfg['data_dir'] ?? '').toString();
+      _staminaSecCtrl.text = (cfg['stamina_recovery_seconds'] ?? 300).toString();
+      _serverVerCtrl.text = (cfg['server_version'] ?? '').toString();
+      _assetVerCtrl.text = (cfg['asset_version'] ?? '').toString();
+      _masterTsCtrl.text = (cfg['master_data_publish_timestamp'] ?? '').toString();
       _fmMask = int.tryParse((cfg['feature_maintenance_flags'] ?? '0').toString()) ?? 0;
 
       final rt = (cfg['realtime_mode'] as Map<String, dynamic>?) ?? {};
@@ -163,6 +258,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final act = (sw['action'] ?? 'reject').toString();
       _swAction = (act == 'mask') ? 'mask' : 'reject';
       _swBuiltinCn = sw['enable_builtin_cn_lexicon'] != false;
+
+      final ev = (cfg['email_verification'] as Map<String, dynamic>?) ?? {};
+      _emailEnabled = ev['enabled'] == true;
+      _emailRequireReg = ev['require_on_register'] != false;
+      final prov = (ev['provider'] ?? 'smtp').toString();
+      _emailProvider = ['smtp', 'http_resend', 'http_webhook'].contains(prov) ? prov : 'smtp';
+      final tlsMode = (ev['smtp_tls'] ?? 'tls').toString();
+      _emailSmtpTls = ['tls', 'starttls', 'none'].contains(tlsMode) ? tlsMode : 'tls';
+      _emailSmtpHostCtrl.text = (ev['smtp_host'] ?? '').toString();
+      _emailSmtpPortCtrl.text = (ev['smtp_port'] ?? 465).toString();
+      _emailSmtpUserCtrl.text = (ev['smtp_username'] ?? '').toString();
+      _emailSmtpPassCtrl.text = (ev['smtp_password'] ?? '').toString();
+      _emailHttpEndpointCtrl.text = (ev['http_endpoint'] ?? '').toString();
+      _emailHttpKeyCtrl.text = (ev['http_api_key'] ?? '').toString();
+      _emailFromEmailCtrl.text = (ev['from_email'] ?? '').toString();
+      _emailFromNameCtrl.text = (ev['from_name'] ?? 'Sirius').toString();
+      final doms = (ev['allowed_domains'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .join(', ');
+      _emailDomainsCtrl.text = doms;
+      _emailTtlCtrl.text = (ev['code_ttl_seconds'] ?? 600).toString();
+      _emailCooldownCtrl.text = (ev['resend_cooldown_seconds'] ?? 60).toString();
+      _emailMaxPerEmailCtrl.text = (ev['max_per_email_per_hour'] ?? 8).toString();
+      _emailMaxPerIpCtrl.text = (ev['max_per_ip_per_hour'] ?? 30).toString();
+      _emailMaxAttemptsCtrl.text = (ev['max_verify_attempts'] ?? 5).toString();
+
+      final ts = (cfg['turnstile'] as Map<String, dynamic>?) ?? {};
+      _turnstileEnabled = ts['enabled'] == true;
+      _turnstileSiteKeyCtrl.text = (ts['site_key'] ?? '').toString();
+      _turnstileSecretKeyCtrl.text = (ts['secret_key'] ?? '').toString();
+      _turnstileHostsCtrl.text = (ts['expected_hostnames'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .join(', ');
     });
     if (kIsWeb) {
       await _refreshSensitiveWords();
@@ -310,6 +438,528 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Widget _m3eSwitchItem({
+    required IconData icon,
+    required String title,
+    required bool value,
+    required ValueChanged<bool>? onChanged,
+  }) {
+    return SwitchListTile(
+      secondary: Icon(icon, size: 20),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+      title: Text(title),
+      value: value,
+      onChanged: onChanged,
+    );
+  }
+
+  Widget _m3eSwitchGroup(BuildContext context, List<Widget> children) {
+    return ExpressiveListGroup(
+      itemColor: Theme.of(context).colorScheme.surfaceContainer,
+      children: children,
+    );
+  }
+
+  Widget _m3eSubLabel(
+    BuildContext context,
+    IconData icon,
+    String label, {
+    Widget? trailing,
+  }) {
+    return Row(
+      children: [
+        Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+          ),
+        ),
+        ?trailing,
+      ],
+    );
+  }
+
+  Widget _buildDatabaseTile(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return ExpansionTile(
+      initiallyExpanded: false,
+      shape: const Border(),
+      collapsedShape: const Border(),
+      tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      title: _buildExpansionHeader(
+        context,
+        icon: Icons.storage_outlined,
+        title: context.tr('settings_db_header'),
+        badge: _dbKind == 'mysql' ? 'MySQL' : 'SQLite',
+        active: true,
+      ),
+      childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+      children: [
+        _m3eSubLabel(context, Icons.storage_outlined, context.tr('settings_db_backend')),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<String>(
+            showSelectedIcon: true,
+            segments: const [
+              ButtonSegment(value: 'sqlite', label: Text('SQLite')),
+              ButtonSegment(value: 'mysql', label: Text('MySQL')),
+            ],
+            selected: {_dbKind},
+            onSelectionChanged: (s) => setState(() => _dbKind = s.first),
+          ),
+        ),
+        if (_dbKind == 'mysql') ...[
+          const SizedBox(height: 12),
+          TextField(
+            controller: _dbUrlCtrl,
+            decoration: InputDecoration(
+              labelText: context.tr('settings_db_url'),
+              hintText: 'mysql://user:pass@127.0.0.1:3306/sod',
+              prefixIcon: const Icon(Icons.link_outlined, size: 20),
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        TextField(
+          controller: _dataDirCtrl,
+          decoration: InputDecoration(
+            labelText: context.tr('settings_data_dir'),
+            prefixIcon: const Icon(Icons.folder_outlined, size: 20),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.info_outline, size: 14, color: cs.onSurfaceVariant),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  context.tr('settings_db_restart_hint'),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _m3eSubLabel(context, Icons.backup_outlined, context.tr('settings_db_backup_actions')),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final entry in [
+                ('sqlite', context.tr('settings_export_sqlite')),
+                ('zip', context.tr('settings_export_zip')),
+                ('json', context.tr('settings_export_json')),
+              ])
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    if (kIsWeb) {
+                      widget.bridge.openDownloadUrl(
+                        entry.$1 == 'sqlite'
+                            ? widget.bridge.dbExportUrl()
+                            : widget.bridge.fullExportUrl(format: entry.$1),
+                      );
+                      return;
+                    }
+                    final res = await widget.bridge.exportAllToDisk(format: entry.$1);
+                    if (!context.mounted) return;
+                    if (res?['ok'] == true) {
+                      final path = (res!['path'] ?? '').toString();
+                      final mime = (res['mime_type'] ?? 'application/octet-stream').toString();
+                      final shared = await widget.bridge.shareFile(path, mimeType: mime);
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            shared
+                                ? context.trFmt('common_shared_file', {'name': res['filename']})
+                                : context.trFmt('common_saved_path', {'path': path}),
+                          ),
+                        ),
+                      );
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(context.tr('common_export_failed'))),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.ios_share, size: 16),
+                  label: Text(entry.$2),
+                ),
+              FilledButton.tonalIcon(
+                onPressed: () async {
+                  final picked = await widget.bridge.pickSystemFile();
+                  if (picked == null || !context.mounted) return;
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: Text(ctx.tr('settings_overwrite_db')),
+                      content: Text('${picked.name} (${(picked.bytes.length / 1024).toStringAsFixed(1)} KB)'),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(ctx).pop(false),
+                          child: Text(ctx.tr('common_cancel')),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.of(ctx).pop(true),
+                          child: Text(ctx.tr('common_import')),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (ok != true || !context.mounted) return;
+                  final res = await widget.bridge.importSqliteDb(picked.bytes);
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        res?['ok'] == true
+                            ? context.tr('common_sqlite_restored')
+                            : context.trFmt('common_import_failed', {'err': res?['error'] ?? ''}),
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.upload_file, size: 16),
+                label: Text(context.tr('settings_import_sqlite')),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEmailVerificationTile(BuildContext context) {
+    return ExpansionTile(
+      initiallyExpanded: false,
+      shape: const Border(),
+      collapsedShape: const Border(),
+      tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      title: _buildExpansionHeader(
+        context,
+        icon: Icons.mark_email_read_outlined,
+        title: context.tr('settings_email_only_title'),
+        badge: _emailEnabled ? 'ON' : 'OFF',
+        active: _emailEnabled,
+      ),
+      childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+      children: [
+        _m3eSwitchGroup(context, [
+          _m3eSwitchItem(
+            icon: Icons.mark_email_read_outlined,
+            title: context.tr('settings_email_enable'),
+            value: _emailEnabled,
+            onChanged: (v) => setState(() => _emailEnabled = v),
+          ),
+          _m3eSwitchItem(
+            icon: Icons.verified_outlined,
+            title: context.tr('settings_email_require_reg'),
+            value: _emailRequireReg,
+            onChanged: (v) => setState(() => _emailRequireReg = v),
+          ),
+        ]),
+        const SizedBox(height: 14),
+        _m3eSubLabel(context, Icons.outbox_outlined, context.tr('settings_email_provider')),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<String>(
+            showSelectedIcon: true,
+            segments: const [
+              ButtonSegment(value: 'smtp', label: Text('SMTP')),
+              ButtonSegment(value: 'http_resend', label: Text('Resend')),
+              ButtonSegment(value: 'http_webhook', label: Text('Webhook')),
+            ],
+            selected: {_emailProvider},
+            onSelectionChanged: (s) => setState(() => _emailProvider = s.first),
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (_emailProvider == 'smtp') ...[
+          ResponsiveFormRow(
+            mobileColumns: 1,
+            children: [
+              TextField(
+                controller: _emailSmtpHostCtrl,
+                decoration: InputDecoration(
+                  labelText: context.tr('settings_email_smtp_host'),
+                  hintText: 'smtp.qq.com',
+                  prefixIcon: const Icon(Icons.dns_outlined, size: 20),
+                ),
+              ),
+              TextField(
+                controller: _emailSmtpPortCtrl,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  labelText: context.tr('settings_email_smtp_port'),
+                  prefixIcon: const Icon(Icons.numbers, size: 20),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _m3eSubLabel(context, Icons.enhanced_encryption_outlined, context.tr('settings_email_smtp_tls')),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<String>(
+              showSelectedIcon: true,
+              segments: const [
+                ButtonSegment(value: 'tls', label: Text('TLS (465)')),
+                ButtonSegment(value: 'starttls', label: Text('STARTTLS (587)')),
+                ButtonSegment(value: 'none', label: Text('None (25)')),
+              ],
+              selected: {_emailSmtpTls},
+              onSelectionChanged: (s) => setState(() => _emailSmtpTls = s.first),
+            ),
+          ),
+          const SizedBox(height: 12),
+          ResponsiveFormRow(
+            mobileColumns: 1,
+            children: [
+              TextField(
+                controller: _emailSmtpUserCtrl,
+                decoration: InputDecoration(
+                  labelText: context.tr('settings_email_smtp_user'),
+                  prefixIcon: const Icon(Icons.person_outline, size: 20),
+                ),
+              ),
+              TextField(
+                controller: _emailSmtpPassCtrl,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: context.tr('settings_email_smtp_pass'),
+                  prefixIcon: const Icon(Icons.key_outlined, size: 20),
+                ),
+              ),
+            ],
+          ),
+        ] else ...[
+          ResponsiveFormRow(
+            mobileColumns: 1,
+            children: [
+              TextField(
+                controller: _emailHttpEndpointCtrl,
+                decoration: InputDecoration(
+                  labelText: context.tr('settings_email_http_endpoint'),
+                  hintText: _emailProvider == 'http_resend'
+                      ? 'https://api.resend.com/emails'
+                      : 'https://sod-email-sender.2583080860.workers.dev/send',
+                  prefixIcon: const Icon(Icons.link_outlined, size: 20),
+                ),
+              ),
+              TextField(
+                controller: _emailHttpKeyCtrl,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: context.tr('settings_email_http_key'),
+                  prefixIcon: const Icon(Icons.key_outlined, size: 20),
+                ),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 12),
+        ResponsiveFormRow(
+          mobileColumns: 1,
+          children: [
+            TextField(
+              controller: _emailFromEmailCtrl,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_email_from_email'),
+                hintText: 'noreply@hoshino.games',
+                prefixIcon: const Icon(Icons.mail_outline, size: 20),
+              ),
+            ),
+            TextField(
+              controller: _emailFromNameCtrl,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_email_from_name'),
+                prefixIcon: const Icon(Icons.badge_outlined, size: 20),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        ResponsiveFormRow(
+          mobileColumns: 2,
+          children: [
+            TextField(
+              controller: _emailTtlCtrl,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_email_ttl'),
+                prefixIcon: const Icon(Icons.timer_outlined, size: 20),
+              ),
+            ),
+            TextField(
+              controller: _emailCooldownCtrl,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_email_cooldown'),
+                prefixIcon: const Icon(Icons.hourglass_bottom_outlined, size: 20),
+              ),
+            ),
+            TextField(
+              controller: _emailMaxAttemptsCtrl,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_email_max_tries'),
+                prefixIcon: const Icon(Icons.pin_outlined, size: 20),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        ResponsiveFormRow(
+          mobileColumns: 2,
+          children: [
+            TextField(
+              controller: _emailMaxPerEmailCtrl,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_email_max_addr'),
+                prefixIcon: const Icon(Icons.alternate_email, size: 20),
+              ),
+            ),
+            TextField(
+              controller: _emailMaxPerIpCtrl,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_email_max_ip'),
+                prefixIcon: const Icon(Icons.shield_outlined, size: 20),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _emailDomainsCtrl,
+          maxLines: 3,
+          decoration: InputDecoration(
+            labelText: context.tr('settings_email_domains'),
+            prefixIcon: const Icon(Icons.domain_outlined, size: 20),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _emailTestToCtrl,
+                keyboardType: TextInputType.emailAddress,
+                decoration: InputDecoration(
+                  labelText: context.tr('settings_email_test_to'),
+                  prefixIcon: const Icon(Icons.mark_email_unread_outlined, size: 20),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            FilledButton.tonalIcon(
+              onPressed: _emailTesting
+                  ? null
+                  : () async {
+                      final invalidMsg = context.tr('portal_enter_email');
+                      final okMsg = context.tr('settings_email_test_ok');
+                      final failMsg = context.tr('common_save_failed');
+                      final to = _emailTestToCtrl.text.trim();
+                      if (!to.contains('@')) {
+                        _snack(invalidMsg);
+                        return;
+                      }
+                      setState(() => _emailTesting = true);
+                      final res = await widget.bridge.testEmailConfig(to);
+                      if (!mounted) return;
+                      setState(() => _emailTesting = false);
+                      _snack(
+                        res['ok'] == true
+                            ? okMsg
+                            : (res['error'] ?? failMsg).toString(),
+                      );
+                    },
+              icon: _emailTesting
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.send_outlined, size: 16),
+              label: Text(context.tr('settings_email_test_btn')),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTurnstileTile(BuildContext context) {
+    return ExpansionTile(
+      initiallyExpanded: false,
+      shape: const Border(),
+      collapsedShape: const Border(),
+      tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      title: _buildExpansionHeader(
+        context,
+        icon: Icons.verified_user_outlined,
+        title: context.tr('settings_turnstile_only_title'),
+        badge: _turnstileEnabled ? 'ON' : 'OFF',
+        active: _turnstileEnabled,
+      ),
+      childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+      children: [
+        _m3eSwitchGroup(context, [
+          _m3eSwitchItem(
+            icon: Icons.verified_user_outlined,
+            title: context.tr('settings_turnstile_enable'),
+            value: _turnstileEnabled,
+            onChanged: (v) => setState(() => _turnstileEnabled = v),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        ResponsiveFormRow(
+          mobileColumns: 1,
+          children: [
+            TextField(
+              controller: _turnstileSiteKeyCtrl,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_turnstile_site_key'),
+                prefixIcon: const Icon(Icons.vpn_key_outlined, size: 20),
+              ),
+            ),
+            TextField(
+              controller: _turnstileSecretKeyCtrl,
+              obscureText: true,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_turnstile_secret_key'),
+                prefixIcon: const Icon(Icons.lock_outline, size: 20),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _turnstileHostsCtrl,
+          decoration: InputDecoration(
+            labelText: context.tr('settings_turnstile_hosts'),
+            hintText: 'sirius.hoshino.games',
+            prefixIcon: const Icon(Icons.public_outlined, size: 20),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildSensitiveWordsTile(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final stats = (_swData?['stats'] as Map<String, dynamic>?) ?? {};
@@ -332,6 +982,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         badge: _swEnabled ? context.tr('sw_status_on') : context.tr('sw_status_off'),
         active: _swEnabled,
       ),
+      childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
       children: [
         Row(
           children: [
@@ -360,34 +1011,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ],
         ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(context.tr('sw_enable')),
-          value: _swEnabled,
-          onChanged: _swBusy ? null : (v) => _saveSensitiveWordPolicy(enabled: v),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(context.tr('sw_builtin_cn')),
-          value: _swBuiltinCn,
-          onChanged: _swBusy ? null : (v) => _saveSensitiveWordPolicy(builtinCn: v),
-        ),
-        const SizedBox(height: 6),
-        DropdownButtonFormField<String>(
-          key: ValueKey('sw_action_$_swAction'),
-          initialValue: _swAction,
-          decoration: InputDecoration(labelText: context.tr('sw_action_label')),
-          items: [
-            DropdownMenuItem(value: 'reject', child: Text(context.tr('sw_action_reject'))),
-            DropdownMenuItem(value: 'mask', child: Text(context.tr('sw_action_mask'))),
-          ],
-          onChanged: _swBusy
-              ? null
-              : (v) {
-                  if (v != null && v != _swAction) {
-                    _saveSensitiveWordPolicy(action: v);
-                  }
-                },
+        const SizedBox(height: 8),
+        _m3eSwitchGroup(context, [
+          _m3eSwitchItem(
+            icon: Icons.shield_outlined,
+            title: context.tr('sw_enable'),
+            value: _swEnabled,
+            onChanged: _swBusy ? null : (v) => _saveSensitiveWordPolicy(enabled: v),
+          ),
+          _m3eSwitchItem(
+            icon: Icons.translate,
+            title: context.tr('sw_builtin_cn'),
+            value: _swBuiltinCn,
+            onChanged: _swBusy ? null : (v) => _saveSensitiveWordPolicy(builtinCn: v),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        _m3eSubLabel(context, Icons.rule_outlined, context.tr('sw_action_label')),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<String>(
+            showSelectedIcon: true,
+            segments: [
+              ButtonSegment(value: 'reject', label: Text(context.tr('sw_action_reject'))),
+              ButtonSegment(value: 'mask', label: Text(context.tr('sw_action_mask'))),
+            ],
+            selected: {_swAction},
+            onSelectionChanged: _swBusy
+                ? null
+                : (s) {
+                    if (s.first != _swAction) {
+                      _saveSensitiveWordPolicy(action: s.first);
+                    }
+                  },
+          ),
         ),
         const SizedBox(height: 12),
         MetricGrid(
@@ -400,13 +1058,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             MetricItem(label: context.tr('sw_stat_whitelist'), value: '${whitelistWords.length}'),
           ],
         ),
-        const Divider(height: 20),
+        const SizedBox(height: 14),
         Row(
           children: [
             Expanded(
               child: TextField(
                 controller: _swWordCtrl,
-                decoration: InputDecoration(labelText: context.tr('sw_custom_input_hint')),
+                decoration: InputDecoration(
+                  labelText: context.tr('sw_custom_input_hint'),
+                  prefixIcon: const Icon(Icons.block_outlined, size: 20),
+                ),
                 onSubmitted: (_) {
                   final w = _swWordCtrl.text.trim();
                   if (w.isNotEmpty) {
@@ -453,7 +1114,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Expanded(
               child: TextField(
                 controller: _swWhiteCtrl,
-                decoration: InputDecoration(labelText: context.tr('sw_white_input_hint')),
+                decoration: InputDecoration(
+                  labelText: context.tr('sw_white_input_hint'),
+                  prefixIcon: const Icon(Icons.playlist_add_check_outlined, size: 20),
+                ),
                 onSubmitted: (_) {
                   final w = _swWhiteCtrl.text.trim();
                   if (w.isNotEmpty) {
@@ -543,13 +1207,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Text(filePath, style: Theme.of(context).textTheme.bodySmall),
           ),
         ],
-        const Divider(height: 20),
+        const SizedBox(height: 12),
         Row(
           children: [
             Expanded(
               child: TextField(
                 controller: _swTestCtrl,
-                decoration: InputDecoration(labelText: context.tr('sw_test_hint')),
+                decoration: InputDecoration(
+                  labelText: context.tr('sw_test_hint'),
+                  prefixIcon: const Icon(Icons.science_outlined, size: 20),
+                ),
               ),
             ),
             const SizedBox(width: 8),
@@ -644,6 +1311,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
     cfg['asset_cache_max_mb'] = int.tryParse(_cacheMaxCtrl.text.trim()) ?? 512;
     cfg['maintenance_message'] = _maintMsgCtrl.text.trim();
     cfg['feature_maintenance_flags'] = _fmMask.toString();
+    if (_bindAddrCtrl.text.trim().isNotEmpty) {
+      cfg['bind_addr'] = _bindAddrCtrl.text.trim();
+    }
+    cfg['http_port'] = int.tryParse(_httpPortCtrl.text.trim()) ?? (cfg['http_port'] ?? 18080);
+    cfg['https_port'] = int.tryParse(_httpsPortCtrl.text.trim()) ?? (cfg['https_port'] ?? 18443);
+    cfg['realtime_port'] = int.tryParse(_rtPortCtrl.text.trim()) ?? (cfg['realtime_port'] ?? 18444);
+    cfg['proxy_port'] = int.tryParse(_proxyPortCtrl.text.trim()) ?? (cfg['proxy_port'] ?? 18888);
+    cfg['lan_ip_override'] = _lanIpCtrl.text.trim();
+    cfg['lan_dns_port'] = int.tryParse(_lanDnsPortCtrl.text.trim()) ?? (cfg['lan_dns_port'] ?? 5354);
+    if (_dnsUpstreamCtrl.text.trim().isNotEmpty) {
+      cfg['dns_upstream'] = _dnsUpstreamCtrl.text.trim();
+    }
+    cfg['local_assets_dir'] = _localAssetsDirCtrl.text.trim();
+    cfg['database_url'] = _dbKind == 'mysql' ? _dbUrlCtrl.text.trim() : '';
+    if (_dataDirCtrl.text.trim().isNotEmpty) {
+      cfg['data_dir'] = _dataDirCtrl.text.trim();
+    }
+    cfg['stamina_recovery_seconds'] =
+        int.tryParse(_staminaSecCtrl.text.trim()) ?? (cfg['stamina_recovery_seconds'] ?? 300);
+    if (_serverVerCtrl.text.trim().isNotEmpty) {
+      cfg['server_version'] = _serverVerCtrl.text.trim();
+    }
+    if (_assetVerCtrl.text.trim().isNotEmpty) {
+      cfg['asset_version'] = _assetVerCtrl.text.trim();
+    }
+    cfg['master_data_publish_timestamp'] = int.tryParse(_masterTsCtrl.text.trim()) ??
+        (cfg['master_data_publish_timestamp'] ?? 0);
 
     if (_rtMode == 'tls_custom') {
       cfg['realtime_mode'] = {
@@ -685,6 +1379,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
         'action': _swAction,
         'enable_builtin_cn_lexicon': _swBuiltinCn,
       };
+
+      final ev = Map<String, dynamic>.from(_ensureMap(cfg, 'email_verification'));
+      ev['enabled'] = _emailEnabled;
+      ev['require_on_register'] = _emailRequireReg;
+      ev['provider'] = _emailProvider;
+      ev['smtp_host'] = _emailSmtpHostCtrl.text.trim();
+      ev['smtp_port'] = int.tryParse(_emailSmtpPortCtrl.text.trim()) ?? 465;
+      ev['smtp_tls'] = _emailSmtpTls;
+      ev['smtp_username'] = _emailSmtpUserCtrl.text.trim();
+      ev['smtp_password'] = _emailSmtpPassCtrl.text;
+      ev['http_endpoint'] = _emailHttpEndpointCtrl.text.trim();
+      ev['http_api_key'] = _emailHttpKeyCtrl.text.trim();
+      ev['from_email'] = _emailFromEmailCtrl.text.trim();
+      ev['from_name'] =
+          _emailFromNameCtrl.text.trim().isEmpty ? 'Sirius' : _emailFromNameCtrl.text.trim();
+      final parsedDomains = _emailDomainsCtrl.text
+          .split(RegExp(r'[,\s]+'))
+          .map((e) => e.trim().toLowerCase())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (parsedDomains.isNotEmpty) {
+        ev['allowed_domains'] = parsedDomains;
+      }
+      ev['code_ttl_seconds'] = int.tryParse(_emailTtlCtrl.text.trim()) ?? 600;
+      ev['resend_cooldown_seconds'] = int.tryParse(_emailCooldownCtrl.text.trim()) ?? 60;
+      ev['max_per_email_per_hour'] = int.tryParse(_emailMaxPerEmailCtrl.text.trim()) ?? 8;
+      ev['max_per_ip_per_hour'] = int.tryParse(_emailMaxPerIpCtrl.text.trim()) ?? 30;
+      ev['max_verify_attempts'] = int.tryParse(_emailMaxAttemptsCtrl.text.trim()) ?? 5;
+      cfg['email_verification'] = ev;
+
+      final ts = Map<String, dynamic>.from(_ensureMap(cfg, 'turnstile'));
+      ts['enabled'] = _turnstileEnabled;
+      ts['site_key'] = _turnstileSiteKeyCtrl.text.trim();
+      ts['secret_key'] = _turnstileSecretKeyCtrl.text.trim();
+      ts['expected_hostnames'] = _turnstileHostsCtrl.text
+          .split(RegExp(r'[,\s]+'))
+          .map((e) => e.trim().toLowerCase())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      cfg['turnstile'] = ts;
     }
 
     if (!kIsWeb) {
@@ -700,7 +1434,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (ok) {
       final fresh = await widget.bridge.fetchConfig();
       if (mounted && fresh != null) {
-        setState(() => _config = fresh);
+        final freshDb = (fresh['database_url'] ?? '').toString().trim();
+        setState(() {
+          _config = fresh;
+          _dbUrlCtrl.text = freshDb;
+          _dbKind = freshDb.toLowerCase().startsWith('mysql://') ? 'mysql' : 'sqlite';
+          _dataDirCtrl.text = (fresh['data_dir'] ?? '').toString();
+        });
       } else {
         setState(() => _config = cfg);
       }
@@ -739,6 +1479,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final rf = (cfg['remote_forward'] as Map<String, dynamic>?) ?? {};
 
     final secondaryTiles = <Widget>[
+      _buildDatabaseTile(context),
+      if (kIsWeb) _buildEmailVerificationTile(context),
+      if (kIsWeb) _buildTurnstileTile(context),
       if (!kIsWeb)
         ExpansionTile(
           initiallyExpanded: false,
@@ -753,18 +1496,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
             active: rf['enabled'] == true,
           ),
           children: [
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(context.tr('settings_rf_enable')),
-              value: rf['enabled'] == true,
-              onChanged: (v) {
-                setState(() {
-                  final m = Map<String, dynamic>.from(rf);
-                  m['enabled'] = v;
-                  cfg['remote_forward'] = m;
-                });
-              },
-            ),
+            _m3eSwitchGroup(context, [
+              _m3eSwitchItem(
+                icon: Icons.alt_route_outlined,
+                title: context.tr('settings_rf_enable'),
+                value: rf['enabled'] == true,
+                onChanged: (v) {
+                  setState(() {
+                    final m = Map<String, dynamic>.from(rf);
+                    m['enabled'] = v;
+                    cfg['remote_forward'] = m;
+                  });
+                },
+              ),
+              _m3eSwitchItem(
+                icon: Icons.cloud_download_outlined,
+                title: context.tr('dash_rf_fwd_assets'),
+                value: rf['forward_assets'] != false,
+                onChanged: (v) {
+                  setState(() {
+                    final m = Map<String, dynamic>.from(rf);
+                    m['forward_assets'] = v;
+                    cfg['remote_forward'] = m;
+                  });
+                },
+              ),
+              _m3eSwitchItem(
+                icon: Icons.bolt,
+                title: context.tr('dash_rf_fwd_rt'),
+                value: rf['forward_realtime'] != false,
+                onChanged: (v) {
+                  setState(() {
+                    final m = Map<String, dynamic>.from(rf);
+                    m['forward_realtime'] = v;
+                    cfg['remote_forward'] = m;
+                  });
+                },
+              ),
+              _m3eSwitchItem(
+                icon: Icons.gpp_maybe_outlined,
+                title: context.tr('dash_rf_insecure_tls'),
+                value: rf['allow_insecure_tls'] != false,
+                onChanged: (v) {
+                  setState(() {
+                    final m = Map<String, dynamic>.from(rf);
+                    m['allow_insecure_tls'] = v;
+                    cfg['remote_forward'] = m;
+                  });
+                },
+              ),
+            ]),
+            const SizedBox(height: 12),
             TextField(
               controller: _rfApiCtrl,
               decoration: InputDecoration(
@@ -782,42 +1564,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               controller: _rfRtCtrl,
               decoration: InputDecoration(labelText: context.tr('dash_rf_rt_target')),
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(context.tr('dash_rf_fwd_assets')),
-              value: rf['forward_assets'] != false,
-              onChanged: (v) {
-                setState(() {
-                  final m = Map<String, dynamic>.from(rf);
-                  m['forward_assets'] = v;
-                  cfg['remote_forward'] = m;
-                });
-              },
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(context.tr('dash_rf_fwd_rt')),
-              value: rf['forward_realtime'] != false,
-              onChanged: (v) {
-                setState(() {
-                  final m = Map<String, dynamic>.from(rf);
-                  m['forward_realtime'] = v;
-                  cfg['remote_forward'] = m;
-                });
-              },
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(context.tr('dash_rf_insecure_tls')),
-              value: rf['allow_insecure_tls'] != false,
-              onChanged: (v) {
-                setState(() {
-                  final m = Map<String, dynamic>.from(rf);
-                  m['allow_insecure_tls'] = v;
-                  cfg['remote_forward'] = m;
-                });
-              },
-            ),
+            const SizedBox(height: 8),
             if (_rfTestStatus != null) ...[
               const SizedBox(height: 6),
               Align(
@@ -876,26 +1623,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 : (_fmMask == 0 ? context.tr('settings_maint_normal') : 'Flags=$_fmMask'),
             danger: cfg['maintenance'] == true || _fmMask != 0,
           ),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
           children: [
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(context.tr('settings_maint_global')),
-              value: cfg['maintenance'] == true,
-              onChanged: (v) => setState(() => cfg['maintenance'] = v),
-            ),
+            _m3eSwitchGroup(context, [
+              _m3eSwitchItem(
+                icon: Icons.construction_outlined,
+                title: context.tr('settings_maint_global'),
+                value: cfg['maintenance'] == true,
+                onChanged: (v) => setState(() => cfg['maintenance'] = v),
+              ),
+            ]),
+            const SizedBox(height: 12),
             TextField(
               controller: _maintMsgCtrl,
-              decoration: InputDecoration(labelText: context.tr('settings_maint_msg')),
-            ),
-            const SizedBox(height: 10),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                context.trFmt('settings_maint_scopes', {'mask': _fmMask}),
-                style: Theme.of(context).textTheme.labelMedium,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_maint_msg'),
+                prefixIcon: const Icon(Icons.campaign_outlined, size: 20),
               ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 14),
+            _m3eSubLabel(
+              context,
+              Icons.tune,
+              context.trFmt('settings_maint_scopes', {'mask': _fmMask}),
+            ),
+            const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerLeft,
               child: Wrap(
@@ -936,6 +1688,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 : '${_rankXpCtrl.text.trim().isEmpty ? '4.5' : _rankXpCtrl.text.trim()}x',
             active: constants['unlimited_attempts'] == true,
           ),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
           children: [
             ResponsiveFormRow(
               mobileColumns: 2,
@@ -943,56 +1696,124 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 TextField(
                   controller: _rankXpCtrl,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: InputDecoration(labelText: context.tr('settings_const_rank_xp')),
+                  decoration: InputDecoration(
+                    labelText: context.tr('settings_const_rank_xp'),
+                    prefixIcon: const Icon(Icons.trending_up, size: 20),
+                  ),
                 ),
                 TextField(
-                  controller: _courseFreeCtrl,
+                  controller: _staminaSecCtrl,
                   keyboardType: TextInputType.number,
-                  decoration: InputDecoration(labelText: context.tr('settings_const_course_free')),
+                  decoration: InputDecoration(
+                    labelText: context.tr('settings_stamina_sec'),
+                    prefixIcon: const Icon(Icons.battery_charging_full, size: 20),
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             ResponsiveFormRow(
               mobileColumns: 2,
               children: [
                 TextField(
                   controller: _lessonStarCtrl,
                   keyboardType: TextInputType.number,
-                  decoration: InputDecoration(labelText: context.tr('settings_const_lesson_star')),
+                  decoration: InputDecoration(
+                    labelText: context.tr('settings_const_lesson_star'),
+                    prefixIcon: const Icon(Icons.star_outline, size: 20),
+                  ),
                 ),
                 TextField(
                   controller: _lessonXpCtrl,
                   keyboardType: TextInputType.number,
-                  decoration: InputDecoration(labelText: context.tr('settings_const_lesson_xp')),
+                  decoration: InputDecoration(
+                    labelText: context.tr('settings_const_lesson_xp'),
+                    prefixIcon: const Icon(Icons.school_outlined, size: 20),
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(context.tr('settings_const_waive_course')),
-              value: constants['waive_missing_course_tickets'] != false,
-              onChanged: (v) {
-                setState(() {
-                  final m = Map<String, dynamic>.from(constants);
-                  m['waive_missing_course_tickets'] = v;
-                  cfg['constants'] = m;
-                });
-              },
+            const SizedBox(height: 12),
+            ResponsiveFormRow(
+              mobileColumns: 2,
+              children: [
+                TextField(
+                  controller: _courseFreeCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: context.tr('settings_const_course_free'),
+                    prefixIcon: const Icon(Icons.confirmation_number_outlined, size: 20),
+                  ),
+                ),
+                TextField(
+                  controller: _masterTsCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: context.tr('settings_master_ts'),
+                    prefixIcon: const Icon(Icons.schedule, size: 20),
+                  ),
+                ),
+              ],
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(context.tr('settings_const_unlimited')),
-              value: constants['unlimited_attempts'] == true,
-              onChanged: (v) {
-                setState(() {
-                  final m = Map<String, dynamic>.from(constants);
-                  m['unlimited_attempts'] = v;
-                  cfg['constants'] = m;
-                });
-              },
+            const SizedBox(height: 12),
+            ResponsiveFormRow(
+              mobileColumns: 2,
+              children: [
+                TextField(
+                  controller: _serverVerCtrl,
+                  decoration: InputDecoration(
+                    labelText: context.tr('settings_server_ver'),
+                    prefixIcon: const Icon(Icons.tag, size: 20),
+                  ),
+                ),
+                TextField(
+                  controller: _assetVerCtrl,
+                  decoration: InputDecoration(
+                    labelText: context.tr('settings_asset_ver'),
+                    prefixIcon: const Icon(Icons.inventory_2_outlined, size: 20),
+                  ),
+                ),
+              ],
             ),
+            const SizedBox(height: 14),
+            _m3eSwitchGroup(context, [
+              _m3eSwitchItem(
+                icon: Icons.library_music_outlined,
+                title: context.tr('settings_unlock_all_music'),
+                value: cfg['unlock_all_music'] == true,
+                onChanged: (v) => setState(() => cfg['unlock_all_music'] = v),
+              ),
+              _m3eSwitchItem(
+                icon: Icons.confirmation_number_outlined,
+                title: context.tr('settings_grant_tickets'),
+                value: cfg['grant_music_tickets'] == true,
+                onChanged: (v) => setState(() => cfg['grant_music_tickets'] = v),
+              ),
+              _m3eSwitchItem(
+                icon: Icons.card_membership_outlined,
+                title: context.tr('settings_const_waive_course'),
+                value: constants['waive_missing_course_tickets'] != false,
+                onChanged: (v) {
+                  setState(() {
+                    final m = Map<String, dynamic>.from(constants);
+                    m['waive_missing_course_tickets'] = v;
+                    cfg['constants'] = m;
+                  });
+                },
+              ),
+              _m3eSwitchItem(
+                icon: Icons.all_inclusive,
+                title: context.tr('settings_const_unlimited'),
+                value: constants['unlimited_attempts'] == true,
+                onChanged: (v) {
+                  setState(() {
+                    final m = Map<String, dynamic>.from(constants);
+                    m['unlimited_attempts'] = v;
+                    cfg['constants'] = m;
+                  });
+                },
+              ),
+            ]),
           ],
         ),
         ExpansionTile(
@@ -1007,12 +1828,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             badge: (portal['enabled'] ?? true) == true ? context.tr('common_enabled') : context.tr('common_disabled'),
             active: (portal['enabled'] ?? true) == true,
           ),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
           children: [
             TextField(
               controller: _portalTitleCtrl,
-              decoration: InputDecoration(labelText: context.tr('settings_portal_title')),
+              decoration: InputDecoration(
+                labelText: context.tr('settings_portal_title'),
+                prefixIcon: const Icon(Icons.title, size: 20),
+              ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
@@ -1029,6 +1854,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     decoration: InputDecoration(
                       labelText: context.tr('settings_portal_logo_url'),
                       hintText: context.tr('settings_portal_logo_hint'),
+                      prefixIcon: const Icon(Icons.image_outlined, size: 20),
                     ),
                   ),
                 ),
@@ -1058,163 +1884,75 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
             TextField(
               controller: _portalNoticeCtrl,
               maxLines: 2,
-              decoration: InputDecoration(labelText: context.tr('settings_portal_notice')),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _chartViewerUrlCtrl,
               decoration: InputDecoration(
-                labelText: context.tr('settings_chart_viewer_url'),
-                hintText: 'https://teamopensirius.github.io/SiriusChartViewer/',
+                labelText: context.tr('settings_portal_notice'),
+                prefixIcon: const Icon(Icons.campaign_outlined, size: 20),
               ),
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _portalPublicUrlCtrl,
-              decoration: InputDecoration(
-                labelText: context.tr('settings_portal_public_url'),
-                hintText: 'http://192.168.31.2:18080',
-              ),
+            const SizedBox(height: 12),
+            ResponsiveFormRow(
+              mobileColumns: 1,
+              children: [
+                TextField(
+                  controller: _chartViewerUrlCtrl,
+                  decoration: InputDecoration(
+                    labelText: context.tr('settings_chart_viewer_url'),
+                    hintText: 'https://teamopensirius.github.io/SiriusChartViewer/',
+                    prefixIcon: const Icon(Icons.music_video_outlined, size: 20),
+                  ),
+                ),
+                TextField(
+                  controller: _portalPublicUrlCtrl,
+                  decoration: InputDecoration(
+                    labelText: context.tr('settings_portal_public_url'),
+                    hintText: 'https://sirius.hoshino.games',
+                    prefixIcon: const Icon(Icons.link_outlined, size: 20),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
             TextField(
               controller: _guestGuideCtrl,
               maxLines: 3,
               decoration: InputDecoration(
                 labelText: context.tr('settings_portal_guest_guide'),
                 hintText: '{portal_url}',
+                prefixIcon: const Icon(Icons.help_outline, size: 20),
               ),
             ),
-            const SizedBox(height: 6),
-            for (final item in const [
-              ('enabled', 'settings_portal_enabled', true),
-              ('allow_web_registration', 'settings_portal_reg', true),
-              ('allow_chart_submissions', 'settings_portal_chart_sub', true),
-              ('auto_approve_custom_charts', 'settings_portal_auto_approve', false),
-              ('allow_self_unlock_all_music', 'settings_portal_self_unlock', false),
-              ('allow_self_grant_resources', 'settings_portal_self_grant', false),
-              ('allow_self_max_enhance', 'settings_portal_self_max', false),
-            ])
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(context.tr(item.$2)),
-                value: (portal[item.$1] ?? item.$3) == true,
-                onChanged: (v) {
-                  setState(() {
-                    final m = Map<String, dynamic>.from(portal);
-                    m[item.$1] = v;
-                    cfg['player_portal'] = m;
-                  });
-                },
-              ),
+            const SizedBox(height: 12),
+            _m3eSwitchGroup(context, [
+              for (final item in const [
+                ('enabled', 'settings_portal_enabled', true, Icons.public_outlined),
+                ('allow_web_registration', 'settings_portal_reg', true, Icons.person_add_outlined),
+                ('allow_chart_submissions', 'settings_portal_chart_sub', true, Icons.music_note_outlined),
+                ('auto_approve_custom_charts', 'settings_portal_auto_approve', false, Icons.check_circle_outline),
+                ('allow_self_unlock_all_music', 'settings_portal_self_unlock', false, Icons.library_music_outlined),
+                ('allow_self_grant_resources', 'settings_portal_self_grant', false, Icons.card_giftcard_outlined),
+                ('allow_self_max_enhance', 'settings_portal_self_max', false, Icons.auto_awesome_outlined),
+              ])
+                _m3eSwitchItem(
+                  icon: item.$4,
+                  title: context.tr(item.$2),
+                  value: (portal[item.$1] ?? item.$3) == true,
+                  onChanged: (v) {
+                    setState(() {
+                      final m = Map<String, dynamic>.from(portal);
+                      m[item.$1] = v;
+                      cfg['player_portal'] = m;
+                    });
+                  },
+                ),
+            ]),
           ],
         ),
         _buildSensitiveWordsTile(context),
       ],
-      ExpansionTile(
-        initiallyExpanded: false,
-        shape: const Border(),
-        collapsedShape: const Border(),
-        tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        title: _buildExpansionHeader(
-          context,
-          icon: Icons.backup_outlined,
-          title: context.tr('settings_db_backup'),
-          badge: 'SQLite / ZIP',
-        ),
-        children: [
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final entry in [
-                  ('sqlite', context.tr('settings_export_sqlite')),
-                  ('zip', context.tr('settings_export_zip')),
-                  ('json', context.tr('settings_export_json')),
-                ])
-                  OutlinedButton.icon(
-                    onPressed: () async {
-                      if (kIsWeb) {
-                        widget.bridge.openDownloadUrl(
-                          entry.$1 == 'sqlite'
-                              ? widget.bridge.dbExportUrl()
-                              : widget.bridge.fullExportUrl(format: entry.$1),
-                        );
-                        return;
-                      }
-                      final res = await widget.bridge.exportAllToDisk(format: entry.$1);
-                      if (!context.mounted) return;
-                      if (res?['ok'] == true) {
-                        final path = (res!['path'] ?? '').toString();
-                        final mime = (res['mime_type'] ?? 'application/octet-stream').toString();
-                        final shared = await widget.bridge.shareFile(path, mimeType: mime);
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              shared
-                                  ? context.trFmt('common_shared_file', {'name': res['filename']})
-                                  : context.trFmt('common_saved_path', {'path': path}),
-                            ),
-                          ),
-                        );
-                      } else {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(context.tr('common_export_failed'))),
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.ios_share, size: 16),
-                    label: Text(entry.$2),
-                  ),
-                FilledButton.tonalIcon(
-                  onPressed: () async {
-                    final picked = await widget.bridge.pickSystemFile();
-                    if (picked == null || !context.mounted) return;
-                    final ok = await showDialog<bool>(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        title: Text(ctx.tr('settings_overwrite_db')),
-                        content: Text('${picked.name} (${(picked.bytes.length / 1024).toStringAsFixed(1)} KB)'),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.of(ctx).pop(false),
-                            child: Text(ctx.tr('common_cancel')),
-                          ),
-                          FilledButton(
-                            onPressed: () => Navigator.of(ctx).pop(true),
-                            child: Text(ctx.tr('common_import')),
-                          ),
-                        ],
-                      ),
-                    );
-                    if (ok != true || !context.mounted) return;
-                    final res = await widget.bridge.importSqliteDb(picked.bytes);
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          res?['ok'] == true
-                              ? context.tr('common_sqlite_restored')
-                              : context.trFmt('common_import_failed', {'err': res?['error'] ?? ''}),
-                        ),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.upload_file, size: 16),
-                  label: Text(context.tr('settings_import_sqlite')),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
     ];
 
     return Scaffold(
@@ -1229,131 +1967,257 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           ExpressiveListGroup(
             children: [
-              Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                'Realtime',
-                                style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-                              ),
-                            ),
-                            InlineBadge(
-                              label: _rtMode,
-                              backgroundColor: _rtMode == 'disabled' ? cs.surfaceContainerHighest : cs.primaryContainer,
-                              foregroundColor: _rtMode == 'disabled' ? cs.onSurfaceVariant : cs.onPrimaryContainer,
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        DropdownButtonFormField<String>(
-                          initialValue: _rtMode,
-                          items: [
-                            const DropdownMenuItem(value: 'h2c', child: Text('h2c')),
-                            DropdownMenuItem(value: 'tls_custom', child: Text(context.tr('settings_tls_cert'))),
-                            DropdownMenuItem(value: 'disabled', child: Text(context.tr('settings_disabled'))),
-                          ],
-                          onChanged: (v) => setState(() => _rtMode = v ?? 'h2c'),
-                        ),
-                        if (_rtMode == 'tls_custom') ...[
-                          const SizedBox(height: 10),
-                          ResponsiveFormRow(
-                            mobileColumns: 1,
-                            children: [
-                              TextField(controller: _certCtrl, decoration: const InputDecoration(labelText: 'Cert PEM Path')),
-                              TextField(controller: _keyCtrl, decoration: const InputDecoration(labelText: 'Key PEM Path')),
-                            ],
-                          ),
-                        ],
-                      ],
+              ExpansionTile(
+                initiallyExpanded: false,
+                shape: const Border(),
+                collapsedShape: const Border(),
+                tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                title: _buildExpansionHeader(
+                  context,
+                  icon: Icons.dns_outlined,
+                  title: context.tr('settings_server'),
+                  badge: '$_rtMode · ${_cacheMaxCtrl.text.trim().isEmpty ? '512' : _cacheMaxCtrl.text.trim()} MB',
+                  active: true,
+                ),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                children: [
+                  _m3eSubLabel(
+                    context,
+                    Icons.bolt,
+                    'Realtime',
+                    trailing: InlineBadge(
+                      label: _rtMode,
+                      backgroundColor: _rtMode == 'disabled' ? cs.surfaceContainerHighest : cs.primaryContainer,
+                      foregroundColor: _rtMode == 'disabled' ? cs.onSurfaceVariant : cs.onPrimaryContainer,
                     ),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<String>(
+                      showSelectedIcon: true,
+                      segments: [
+                        const ButtonSegment(value: 'h2c', label: Text('h2c')),
+                        ButtonSegment(value: 'tls_custom', label: Text(context.tr('settings_tls_cert'))),
+                        ButtonSegment(value: 'disabled', label: Text(context.tr('settings_disabled'))),
+                      ],
+                      selected: {_rtMode},
+                      onSelectionChanged: (s) => setState(() => _rtMode = s.first),
+                    ),
+                  ),
+                  if (_rtMode == 'tls_custom') ...[
+                    const SizedBox(height: 12),
+                    ResponsiveFormRow(
+                      mobileColumns: 1,
                       children: [
-                        Text(
-                          context.tr('settings_server'),
-                          style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(context.tr('settings_unlock_all_music')),
-                          value: cfg['unlock_all_music'] == true,
-                          onChanged: (v) => setState(() => cfg['unlock_all_music'] = v),
-                        ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(context.tr('settings_grant_tickets')),
-                          value: cfg['grant_music_tickets'] == true,
-                          onChanged: (v) => setState(() => cfg['grant_music_tickets'] = v),
-                        ),
-                        if (kIsWeb)
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(context.tr('settings_require_web_takeover')),
-                            value: cfg['require_web_takeover_login'] == true,
-                            onChanged: (v) => setState(() => cfg['require_web_takeover_login'] = v),
-                          ),
-                        if (!kIsWeb) ...[
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(context.tr('settings_per_app_vpn')),
-                            value: cfg['per_app_vpn'] != false,
-                            onChanged: (v) => setState(() => cfg['per_app_vpn'] = v),
-                          ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(context.tr('dash_auto_vpn')),
-                            value: cfg['auto_start_vpn'] == true,
-                            onChanged: (v) => setState(() => cfg['auto_start_vpn'] = v),
-                          ),
-                        ],
-                        const SizedBox(height: 6),
-                        ResponsiveFormRow(
-                          mobileColumns: 1,
-                          children: [
-                            TextField(
-                              controller: _cacheMaxCtrl,
-                              keyboardType: TextInputType.number,
-                              decoration: InputDecoration(labelText: context.tr('settings_cache_max')),
-                            ),
-                            TextField(
-                              controller: _ghMirrorCtrl,
-                              decoration: InputDecoration(
-                                labelText: context.tr('assets_gh_mirror'),
-                                hintText: 'https://gh-proxy.com/',
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
                         TextField(
-                          controller: _upstreamCtrl,
-                          decoration: InputDecoration(labelText: context.tr('settings_upstream_url')),
-                        ),
-                        if (kIsWeb) ...[
-                          const SizedBox(height: 10),
-                          TextField(
-                            controller: _criwareCmdCtrl,
-                            decoration: InputDecoration(
-                              labelText: context.tr('settings_criware_cmd'),
-                              hintText: 'criatomencd /path/to/input.wav {out}',
-                            ),
+                          controller: _certCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Cert PEM Path',
+                            prefixIcon: Icon(Icons.description_outlined, size: 20),
                           ),
-                        ],
+                        ),
+                        TextField(
+                          controller: _keyCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Key PEM Path',
+                            prefixIcon: Icon(Icons.vpn_key_outlined, size: 20),
+                          ),
+                        ),
                       ],
                     ),
+                  ],
+                  const SizedBox(height: 14),
+                  _m3eSwitchGroup(context, [
+                    if (!kIsWeb) ...[
+                      _m3eSwitchItem(
+                        icon: Icons.library_music_outlined,
+                        title: context.tr('settings_unlock_all_music'),
+                        value: cfg['unlock_all_music'] == true,
+                        onChanged: (v) => setState(() => cfg['unlock_all_music'] = v),
+                      ),
+                      _m3eSwitchItem(
+                        icon: Icons.confirmation_number_outlined,
+                        title: context.tr('settings_grant_tickets'),
+                        value: cfg['grant_music_tickets'] == true,
+                        onChanged: (v) => setState(() => cfg['grant_music_tickets'] = v),
+                      ),
+                    ],
+                    if (kIsWeb)
+                      _m3eSwitchItem(
+                        icon: Icons.person_off_outlined,
+                        title: context.tr('settings_require_web_takeover'),
+                        value: cfg['require_web_takeover_login'] == true,
+                        onChanged: (v) => setState(() => cfg['require_web_takeover_login'] = v),
+                      ),
+                    _m3eSwitchItem(
+                      icon: Icons.folder_open_outlined,
+                      title: context.tr('settings_disable_zip'),
+                      value: cfg['disable_zip_streaming'] == true,
+                      onChanged: (v) => setState(() => cfg['disable_zip_streaming'] = v),
+                    ),
+                    _m3eSwitchItem(
+                      icon: Icons.lan_outlined,
+                      title: context.tr('settings_lan_enable'),
+                      value: cfg['lan_enabled'] == true,
+                      onChanged: (v) => setState(() => cfg['lan_enabled'] = v),
+                    ),
+                    if (!kIsWeb) ...[
+                      _m3eSwitchItem(
+                        icon: Icons.vpn_lock_outlined,
+                        title: context.tr('settings_per_app_vpn'),
+                        value: cfg['per_app_vpn'] != false,
+                        onChanged: (v) => setState(() => cfg['per_app_vpn'] = v),
+                      ),
+                      _m3eSwitchItem(
+                        icon: Icons.power_settings_new,
+                        title: context.tr('dash_auto_vpn'),
+                        value: cfg['auto_start_vpn'] == true,
+                        onChanged: (v) => setState(() => cfg['auto_start_vpn'] = v),
+                      ),
+                    ],
+                  ]),
+                  const SizedBox(height: 16),
+                  ResponsiveFormRow(
+                    mobileColumns: 1,
+                    children: [
+                      TextField(
+                        controller: _cacheMaxCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: context.tr('settings_cache_max'),
+                          prefixIcon: const Icon(Icons.storage_outlined, size: 20),
+                        ),
+                      ),
+                      TextField(
+                        controller: _ghMirrorCtrl,
+                        decoration: InputDecoration(
+                          labelText: context.tr('assets_gh_mirror'),
+                          hintText: 'https://gh-proxy.com/',
+                          prefixIcon: const Icon(Icons.public_outlined, size: 20),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  ResponsiveFormRow(
+                    mobileColumns: 1,
+                    children: [
+                      TextField(
+                        controller: _upstreamCtrl,
+                        decoration: InputDecoration(
+                          labelText: context.tr('settings_upstream_url'),
+                          prefixIcon: const Icon(Icons.link_outlined, size: 20),
+                        ),
+                      ),
+                      if (kIsWeb)
+                        TextField(
+                          controller: _criwareCmdCtrl,
+                          decoration: InputDecoration(
+                            labelText: context.tr('settings_criware_cmd'),
+                            hintText: 'criatomencd /path/to/input.wav {out}',
+                            prefixIcon: const Icon(Icons.terminal_outlined, size: 20),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  ResponsiveFormRow(
+                    mobileColumns: 1,
+                    children: [
+                      TextField(
+                        controller: _localAssetsDirCtrl,
+                        decoration: InputDecoration(
+                          labelText: context.tr('settings_local_assets_dir'),
+                          prefixIcon: const Icon(Icons.folder_outlined, size: 20),
+                        ),
+                      ),
+                      TextField(
+                        controller: _dnsUpstreamCtrl,
+                        decoration: InputDecoration(
+                          labelText: context.tr('settings_dns_upstream'),
+                          prefixIcon: const Icon(Icons.dns_outlined, size: 20),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  ResponsiveFormRow(
+                    mobileColumns: 1,
+                    children: [
+                      TextField(
+                        controller: _lanIpCtrl,
+                        decoration: InputDecoration(
+                          labelText: context.tr('settings_lan_ip'),
+                          prefixIcon: const Icon(Icons.router_outlined, size: 20),
+                        ),
+                      ),
+                      TextField(
+                        controller: _lanDnsPortCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: context.tr('settings_lan_dns_port'),
+                          prefixIcon: const Icon(Icons.numbers, size: 20),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  ResponsiveFormRow(
+                    mobileColumns: 1,
+                    children: [
+                      TextField(
+                        controller: _bindAddrCtrl,
+                        decoration: InputDecoration(
+                          labelText: context.tr('settings_bind_addr'),
+                          prefixIcon: const Icon(Icons.settings_ethernet, size: 20),
+                        ),
+                      ),
+                      TextField(
+                        controller: _httpPortCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: context.tr('settings_http_port'),
+                          prefixIcon: const Icon(Icons.http, size: 20),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  ResponsiveFormRow(
+                    mobileColumns: 2,
+                    children: [
+                      TextField(
+                        controller: _httpsPortCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: context.tr('settings_https_port'),
+                          prefixIcon: const Icon(Icons.https, size: 20),
+                        ),
+                      ),
+                      TextField(
+                        controller: _rtPortCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: context.tr('settings_rt_port'),
+                          prefixIcon: const Icon(Icons.bolt, size: 20),
+                        ),
+                      ),
+                      TextField(
+                        controller: _proxyPortCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: context.tr('settings_proxy_port'),
+                          prefixIcon: const Icon(Icons.swap_horiz, size: 20),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
-              ExpressiveListGroup(children: secondaryTiles),
+              ...secondaryTiles,
+            ],
+          ),
         ],
       ),
     );

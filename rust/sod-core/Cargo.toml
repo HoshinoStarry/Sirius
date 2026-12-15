@@ -42,6 +42,7 @@ rcgen = { version = "0.13", default-features = false, features = ["crypto", "rin
 
 # HTTP Client (rustls-tls avoids OpenSSL on mobile)
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "gzip"] }
+lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
 
 # Compression, Hashing, Crypto, Auth
 async-compression = { version = "0.4", features = ["tokio", "deflate"] }
@@ -60,6 +61,8 @@ cbc = "0.1"
 argon2 = "0.5"
 hmac = "0.12"
 sha2 = "0.10"
+ring = "0.17"
+ciborium = "0.2"
 
 # Serialization & DB
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }

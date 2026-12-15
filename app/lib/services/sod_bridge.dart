@@ -294,6 +294,23 @@ class SodBridge {
     }
   }
 
+  Future<Map<String, dynamic>> testEmailConfig(String toEmail) async {
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('$baseUrl/_sod/email/test'),
+            headers: _headers(jsonBody: true),
+            body: jsonEncode({'to_email': toEmail.trim()}),
+          )
+          .timeout(const Duration(seconds: 25));
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map<String, dynamic>) return decoded;
+      return {'ok': resp.statusCode == 200, 'error': 'HTTP ${resp.statusCode}'};
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
   Future<bool> triggerAssetSync() async {
     try {
       final resp = await http
@@ -1347,4 +1364,7 @@ class SodBridge {
 
   Future<Map<String, dynamic>?> setWebUserRole(int webUserId, String role) =>
       _postJson('/_sod/web-users/$webUserId/role', {'role': role});
+
+  Future<Map<String, dynamic>?> setWebUserEmail(int webUserId, String email) =>
+      _postJson('/_sod/web-users/$webUserId/email', {'email': email.trim()});
 }

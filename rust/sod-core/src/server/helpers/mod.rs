@@ -1,7 +1,9 @@
 pub mod auth;
 pub mod crypto;
+pub mod email_auth;
 pub mod game_ops;
 pub mod msgpack_wire;
+pub mod passkey;
 pub mod password;
 pub mod schema;
 pub mod sensitive_words;

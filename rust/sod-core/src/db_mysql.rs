@@ -6,8 +6,8 @@ use crate::db::{
     DeveloperApiKeyRecord, DeveloperApplicationRecord, GachaHistoryRecord, GachaUserStateRecord,
     LeagueScoreRecord, LeagueSeasonRecord, LoginBonusRecord, MasterdataPatchRecord,
     MultiRoomMemberRecord, MultiRoomRecord, UserAlbumRecord, UserCustomChartPushRecord,
-    UserLoginBonusProgressRow, UserPhotoRecord, WebShopClaimRecord, WebShopOfferRecord,
-    WebUserGameBindingRow, WebUserRow,
+    UserLoginBonusProgressRow, UserPhotoRecord, WebPasskeyRow, WebShopClaimRecord,
+    WebShopOfferRecord, WebUserGameBindingRow, WebUserRow,
 };
 use anyhow::Result;
 use mysql::prelude::*;
@@ -93,6 +93,24 @@ pub fn init_schema_mysql(pool: &Pool) -> Result<()> {
     if !web_user_cols.is_empty() && !web_user_cols.contains("role") {
         conn.query_drop(
             "ALTER TABLE web_users ADD COLUMN role VARCHAR(32) NOT NULL DEFAULT 'player'",
+        )?;
+    }
+    if !web_user_cols.is_empty() && !web_user_cols.contains("email") {
+        conn.query_drop(
+            "ALTER TABLE web_users ADD COLUMN email VARCHAR(255) NOT NULL DEFAULT ''",
+        )?;
+    }
+    if !web_user_cols.is_empty() && !web_user_cols.contains("canonical_email") {
+        conn.query_drop(
+            "ALTER TABLE web_users ADD COLUMN canonical_email VARCHAR(255) NOT NULL DEFAULT ''",
+        )?;
+        let _ = conn.query_drop(
+            "ALTER TABLE web_users ADD INDEX idx_web_users_canonical_email (canonical_email)",
+        );
+    }
+    if !web_user_cols.is_empty() && !web_user_cols.contains("email_verified_at") {
+        conn.query_drop(
+            "ALTER TABLE web_users ADD COLUMN email_verified_at BIGINT NOT NULL DEFAULT 0",
         )?;
     }
 
@@ -246,6 +264,9 @@ fn map_web_user_row(mut r: Row) -> Result<WebUserRow> {
         role,
         created_at: col(&mut r, 6)?,
         updated_at: col(&mut r, 7)?,
+        email: col::<Option<String>>(&mut r, 9)?.unwrap_or_default(),
+        canonical_email: col::<Option<String>>(&mut r, 10)?.unwrap_or_default(),
+        email_verified_at: col::<Option<i64>>(&mut r, 11)?.unwrap_or(0),
     })
 }
 
@@ -1541,8 +1562,8 @@ pub fn create_web_user(
 ) -> Result<i64> {
     let mut conn = pool.get_conn()?;
     conn.exec_drop(
-        "INSERT INTO web_users (username, display_name, password_hash, disabled, active_game_user_id, role, created_at, updated_at)
-         VALUES (:username, :display_name, :password_hash, 0, NULL, 'player', :now, :now)",
+        "INSERT INTO web_users (username, display_name, password_hash, disabled, active_game_user_id, role, email, canonical_email, email_verified_at, created_at, updated_at)
+         VALUES (:username, :display_name, :password_hash, 0, NULL, 'player', '', '', 0, :now, :now)",
         params! {
             "username" => username,
             "display_name" => display_name,
@@ -1556,7 +1577,7 @@ pub fn create_web_user(
 pub fn get_web_user_by_id(pool: &Pool, web_user_id: i64) -> Result<Option<WebUserRow>> {
     let mut conn = pool.get_conn()?;
     let row: Option<Row> = conn.exec_first(
-        "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role
+        "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role, email, canonical_email, email_verified_at
          FROM web_users WHERE web_user_id = :web_user_id",
         params! { "web_user_id" => web_user_id },
     )?;
@@ -1566,17 +1587,256 @@ pub fn get_web_user_by_id(pool: &Pool, web_user_id: i64) -> Result<Option<WebUse
 pub fn get_web_user_by_username(pool: &Pool, username: &str) -> Result<Option<WebUserRow>> {
     let mut conn = pool.get_conn()?;
     let row: Option<Row> = conn.exec_first(
-        "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role
+        "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role, email, canonical_email, email_verified_at
          FROM web_users WHERE username = :username",
         params! { "username" => username },
     )?;
     row.map(map_web_user_row).transpose()
 }
 
+pub fn get_web_user_by_canonical_email(pool: &Pool, canonical_email: &str) -> Result<Option<WebUserRow>> {
+    if canonical_email.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut conn = pool.get_conn()?;
+    let row: Option<Row> = conn.exec_first(
+        "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role, email, canonical_email, email_verified_at
+         FROM web_users WHERE canonical_email = :canonical_email LIMIT 1",
+        params! { "canonical_email" => canonical_email },
+    )?;
+    row.map(map_web_user_row).transpose()
+}
+
+pub fn update_web_user_email(
+    pool: &Pool,
+    web_user_id: i64,
+    email: &str,
+    canonical_email: &str,
+    verified_at: i64,
+    now: i64,
+) -> Result<bool> {
+    let mut conn = pool.get_conn()?;
+    conn.exec_drop(
+        "UPDATE web_users
+         SET email = :email, canonical_email = :canonical_email, email_verified_at = :verified_at, updated_at = :now
+         WHERE web_user_id = :web_user_id",
+        params! {
+            "email" => email,
+            "canonical_email" => canonical_email,
+            "verified_at" => verified_at,
+            "now" => now,
+            "web_user_id" => web_user_id,
+        },
+    )?;
+    if conn.affected_rows() > 0 {
+        return Ok(true);
+    }
+    let exists: Option<i64> = conn.exec_first(
+        "SELECT 1 FROM web_users WHERE web_user_id = :web_user_id",
+        params! { "web_user_id" => web_user_id },
+    )?;
+    Ok(exists.is_some())
+}
+
+pub fn latest_email_code_created_at(pool: &Pool, canonical_email: &str, purpose: &str) -> Result<Option<i64>> {
+    let mut conn = pool.get_conn()?;
+    Ok(conn.exec_first(
+        "SELECT created_at FROM email_verification_codes
+         WHERE canonical_email = :canonical_email AND purpose = :purpose
+         ORDER BY id DESC LIMIT 1",
+        params! { "canonical_email" => canonical_email, "purpose" => purpose },
+    )?)
+}
+
+pub fn count_recent_email_codes_by_email(pool: &Pool, canonical_email: &str, since_micros: i64) -> Result<i64> {
+    let mut conn = pool.get_conn()?;
+    let c: Option<i64> = conn.exec_first(
+        "SELECT COUNT(*) FROM email_verification_codes
+         WHERE canonical_email = :canonical_email AND created_at >= :since",
+        params! { "canonical_email" => canonical_email, "since" => since_micros },
+    )?;
+    Ok(c.unwrap_or(0))
+}
+
+pub fn count_recent_email_codes_by_ip(pool: &Pool, client_ip: &str, since_micros: i64) -> Result<i64> {
+    if client_ip.trim().is_empty() {
+        return Ok(0);
+    }
+    let mut conn = pool.get_conn()?;
+    let c: Option<i64> = conn.exec_first(
+        "SELECT COUNT(*) FROM email_verification_codes
+         WHERE client_ip = :client_ip AND created_at >= :since",
+        params! { "client_ip" => client_ip, "since" => since_micros },
+    )?;
+    Ok(c.unwrap_or(0))
+}
+
+pub fn insert_email_verification_code(
+    pool: &Pool,
+    purpose: &str,
+    email: &str,
+    canonical_email: &str,
+    code_hash: &str,
+    client_ip: &str,
+    created_at: i64,
+    expires_at: i64,
+) -> Result<i64> {
+    let mut conn = pool.get_conn()?;
+    conn.exec_drop(
+        "INSERT INTO email_verification_codes (purpose, email, canonical_email, code_hash, client_ip, attempts, consumed, created_at, expires_at)
+         VALUES (:purpose, :email, :canonical_email, :code_hash, :client_ip, 0, 0, :created_at, :expires_at)",
+        params! {
+            "purpose" => purpose,
+            "email" => email,
+            "canonical_email" => canonical_email,
+            "code_hash" => code_hash,
+            "client_ip" => client_ip,
+            "created_at" => created_at,
+            "expires_at" => expires_at,
+        },
+    )?;
+    Ok(conn.last_insert_id() as i64)
+}
+
+pub fn verify_and_consume_email_code(
+    pool: &Pool,
+    purpose: &str,
+    canonical_email: &str,
+    code_hash: &str,
+    now_micros: i64,
+    max_attempts: i64,
+) -> Result<bool> {
+    let mut conn = pool.get_conn()?;
+    let row: Option<(i64, String, i64, i64)> = conn.exec_first(
+        "SELECT id, code_hash, attempts, expires_at
+         FROM email_verification_codes
+         WHERE canonical_email = :canonical_email AND purpose = :purpose AND consumed = 0
+         ORDER BY id DESC LIMIT 1",
+        params! { "canonical_email" => canonical_email, "purpose" => purpose },
+    )?;
+    let Some((id, stored_hash, attempts, expires_at)) = row else {
+        return Ok(false);
+    };
+    if expires_at < now_micros || attempts >= max_attempts {
+        return Ok(false);
+    }
+    if stored_hash == code_hash {
+        conn.exec_drop(
+            "UPDATE email_verification_codes SET consumed = 1 WHERE id = :id",
+            params! { "id" => id },
+        )?;
+        Ok(true)
+    } else {
+        conn.exec_drop(
+            "UPDATE email_verification_codes SET attempts = attempts + 1 WHERE id = :id",
+            params! { "id" => id },
+        )?;
+        Ok(false)
+    }
+}
+
+fn map_web_passkey_row(mut r: Row) -> Result<WebPasskeyRow> {
+    let sc: i64 = col(&mut r, 5)?;
+    Ok(WebPasskeyRow {
+        id: col(&mut r, 0)?,
+        web_user_id: col(&mut r, 1)?,
+        credential_id: col(&mut r, 2)?,
+        public_key_cose: col(&mut r, 3)?,
+        alg: col(&mut r, 4)?,
+        sign_count: sc.max(0) as u32,
+        label: col(&mut r, 6)?,
+        transports: col(&mut r, 7)?,
+        created_at: col(&mut r, 8)?,
+        last_used_at: col(&mut r, 9)?,
+    })
+}
+
+pub fn insert_web_passkey(
+    pool: &Pool,
+    web_user_id: i64,
+    credential_id: &str,
+    public_key_cose: &str,
+    alg: i32,
+    sign_count: u32,
+    label: &str,
+    transports: &str,
+    created_at: i64,
+) -> Result<i64> {
+    let mut conn = pool.get_conn()?;
+    conn.exec_drop(
+        "INSERT INTO web_passkeys (web_user_id, credential_id, public_key_cose, alg, sign_count, label, transports, created_at, last_used_at)
+         VALUES (:wid, :cid, :pk, :alg, :sc, :label, :transports, :ca, 0)",
+        params! {
+            "wid" => web_user_id,
+            "cid" => credential_id,
+            "pk" => public_key_cose,
+            "alg" => alg,
+            "sc" => i64::from(sign_count),
+            "label" => label,
+            "transports" => transports,
+            "ca" => created_at,
+        },
+    )?;
+    Ok(conn.last_insert_id() as i64)
+}
+
+pub fn list_web_passkeys_by_user(pool: &Pool, web_user_id: i64) -> Result<Vec<WebPasskeyRow>> {
+    let mut conn = pool.get_conn()?;
+    let rows: Vec<Row> = conn.exec(
+        "SELECT id, web_user_id, credential_id, public_key_cose, alg, sign_count, label, transports, created_at, last_used_at
+         FROM web_passkeys WHERE web_user_id = :wid ORDER BY id DESC",
+        params! { "wid" => web_user_id },
+    )?;
+    rows.into_iter().map(map_web_passkey_row).collect()
+}
+
+pub fn get_web_passkey_by_credential_id(
+    pool: &Pool,
+    credential_id: &str,
+) -> Result<Option<WebPasskeyRow>> {
+    let mut conn = pool.get_conn()?;
+    let mut rows: Vec<Row> = conn.exec(
+        "SELECT id, web_user_id, credential_id, public_key_cose, alg, sign_count, label, transports, created_at, last_used_at
+         FROM web_passkeys WHERE credential_id = :cid LIMIT 1",
+        params! { "cid" => credential_id },
+    )?;
+    match rows.pop() {
+        Some(r) => Ok(Some(map_web_passkey_row(r)?)),
+        None => Ok(None),
+    }
+}
+
+pub fn update_web_passkey_usage(
+    pool: &Pool,
+    id: i64,
+    sign_count: u32,
+    last_used_at: i64,
+) -> Result<()> {
+    let mut conn = pool.get_conn()?;
+    conn.exec_drop(
+        "UPDATE web_passkeys SET sign_count = :sc, last_used_at = :lu WHERE id = :id",
+        params! {
+            "sc" => i64::from(sign_count),
+            "lu" => last_used_at,
+            "id" => id,
+        },
+    )?;
+    Ok(())
+}
+
+pub fn delete_web_passkey(pool: &Pool, id: i64, web_user_id: i64) -> Result<bool> {
+    let mut conn = pool.get_conn()?;
+    conn.exec_drop(
+        "DELETE FROM web_passkeys WHERE id = :id AND web_user_id = :wid",
+        params! { "id" => id, "wid" => web_user_id },
+    )?;
+    Ok(conn.affected_rows() > 0)
+}
+
 pub fn list_web_users(pool: &Pool) -> Result<Vec<WebUserRow>> {
     let mut conn = pool.get_conn()?;
     let rows: Vec<Row> = conn.query(
-        "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role
+        "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role, email, canonical_email, email_verified_at
          FROM web_users ORDER BY web_user_id ASC",
     )?;
     rows.into_iter().map(map_web_user_row).collect()

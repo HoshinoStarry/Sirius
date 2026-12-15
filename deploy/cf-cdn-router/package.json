@@ -1,0 +1,16 @@
+{
+  "name": "sod-cdn-router",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/router.test.ts",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.90.0"
+  }
+}

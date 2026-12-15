@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'file_picker_stub.dart';
 import 'file_picker_stub.dart' if (dart.library.js_interop) 'file_picker_web.dart' as web_file;
+import 'passkey_helper.dart';
 import 'player_storage_stub.dart'
     if (dart.library.js_interop) 'player_storage_web.dart' as storage;
 import 'web_download_stub.dart'
@@ -49,6 +50,30 @@ class PlayerApi extends ChangeNotifier {
 
   Map<String, dynamic> get portalConfig =>
       (_publicInfo?['portal'] as Map<String, dynamic>?) ?? const {};
+
+  Map<String, dynamic> get emailConfig =>
+      (_publicInfo?['email_verification'] as Map<String, dynamic>?) ?? const {};
+
+  bool get emailVerificationEnabled => emailConfig['enabled'] == true;
+  bool get emailRequireOnRegister =>
+      emailVerificationEnabled && (emailConfig['require_on_register'] != false);
+  int get emailResendCooldown =>
+      (emailConfig['resend_cooldown_seconds'] as num?)?.toInt() ?? 60;
+  List<String> get allowedEmailDomains =>
+      (emailConfig['allowed_domains'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList();
+
+  Map<String, dynamic> get turnstileConfig =>
+      (_publicInfo?['turnstile'] as Map<String, dynamic>?) ?? const {};
+  bool get turnstileEnabled =>
+      turnstileConfig['enabled'] == true &&
+      (turnstileConfig['site_key'] ?? '').toString().trim().isNotEmpty;
+  String get turnstileSiteKey =>
+      (turnstileConfig['site_key'] ?? '').toString().trim();
+
+  String get webUserEmail => (_webUser?['email'] ?? '').toString().trim();
+  bool get webUserEmailVerified => _webUser?['email_verified'] == true;
 
   int? get activeGameUserId {
     final direct = (_webUser?['active_game_user_id'] as num?)?.toInt();
@@ -268,10 +293,65 @@ class PlayerApi extends ChangeNotifier {
 
   // ---- Web Auth ----
 
+  Future<Map<String, dynamic>> sendEmailCode({
+    required String email,
+    required String purpose,
+    String? turnstileToken,
+  }) =>
+      _post(
+        '/_player/auth/send-email-code',
+        {
+          'email': email.trim(),
+          'purpose': purpose,
+          if (turnstileToken != null && turnstileToken.trim().isNotEmpty)
+            'turnstile_token': turnstileToken.trim(),
+        },
+        auth: false,
+        timeout: const Duration(seconds: 20),
+      );
+
+  Future<Map<String, dynamic>> resetPasswordByEmail({
+    required String email,
+    required String emailCode,
+    required String newPassword,
+  }) =>
+      _post(
+        '/_player/auth/reset-password',
+        {
+          'email': email.trim(),
+          'email_code': emailCode.trim(),
+          'new_password': newPassword,
+        },
+        auth: false,
+        timeout: const Duration(seconds: 15),
+      );
+
+  Future<Map<String, dynamic>> bindEmail({
+    required String email,
+    required String emailCode,
+  }) async {
+    final res = await _post(
+      '/_player/auth/email/bind',
+      {
+        'email': email.trim(),
+        'email_code': emailCode.trim(),
+      },
+      timeout: const Duration(seconds: 15),
+    );
+    if (res['ok'] == true && res['web_user'] is Map<String, dynamic>) {
+      _webUser = res['web_user'] as Map<String, dynamic>;
+      notifyListeners();
+    }
+    return res;
+  }
+
   Future<Map<String, dynamic>> register({
     required String username,
     required String password,
     required String displayName,
+    String? email,
+    String? emailCode,
+    String? turnstileToken,
     String? linkageCode,
     String? takeoverPassword,
     Map<String, dynamic>? importSaveJson,
@@ -281,6 +361,15 @@ class PlayerApi extends ChangeNotifier {
       'password': password,
       'display_name': displayName,
     };
+    if (email != null && email.trim().isNotEmpty) {
+      body['email'] = email.trim();
+    }
+    if (emailCode != null && emailCode.trim().isNotEmpty) {
+      body['email_code'] = emailCode.trim();
+    }
+    if (turnstileToken != null && turnstileToken.trim().isNotEmpty) {
+      body['turnstile_token'] = turnstileToken.trim();
+    }
     if (linkageCode != null && linkageCode.trim().isNotEmpty) {
       body['linkage_code'] = linkageCode.trim();
       if (takeoverPassword != null && takeoverPassword.isNotEmpty) {
@@ -333,10 +422,16 @@ class PlayerApi extends ChangeNotifier {
   Future<Map<String, dynamic>> login({
     required String username,
     required String password,
+    String? turnstileToken,
   }) async {
     final res = await _post(
       '/_player/auth/login',
-      {'username': username, 'password': password},
+      {
+        'username': username,
+        'password': password,
+        if (turnstileToken != null && turnstileToken.trim().isNotEmpty)
+          'turnstile_token': turnstileToken.trim(),
+      },
       auth: false,
     );
     if (res['ok'] == true && res['token'] != null) {
@@ -349,6 +444,115 @@ class PlayerApi extends ChangeNotifier {
     }
     return res;
   }
+
+  Future<Map<String, dynamic>> loginByEmail({
+    required String email,
+    required String emailCode,
+  }) async {
+    final res = await _post(
+      '/_player/auth/login-email',
+      {
+        'email': email.trim(),
+        'email_code': emailCode.trim(),
+      },
+      auth: false,
+      timeout: const Duration(seconds: 15),
+    );
+    if (res['ok'] == true && res['token'] != null) {
+      _token = res['token'].toString();
+      storage.writeWebStorage(_tokenStorageKey, _token);
+      _webUser = res['web_user'] as Map<String, dynamic>?;
+      final b = _webUser?['bindings'] as List<dynamic>? ?? [];
+      _bindings = b.cast<Map<String, dynamic>>();
+      notifyListeners();
+    }
+    return res;
+  }
+
+  Future<Map<String, dynamic>> passkeyLogin({String? username}) async {
+    if (!PasskeyHelper.isSupported) {
+      return {'ok': false, 'error': 'passkeys not supported in this browser'};
+    }
+    final startRes = await _post(
+      '/_player/auth/passkey/login/start',
+      {
+        if (username != null && username.trim().isNotEmpty) 'username': username.trim(),
+      },
+      auth: false,
+      timeout: const Duration(seconds: 15),
+    );
+    if (startRes['ok'] != true) return startRes;
+    final challengeId = (startRes['challenge_id'] ?? '').toString();
+    final options = (startRes['options'] as Map<String, dynamic>?) ?? const {};
+    late final Map<String, dynamic> assertion;
+    try {
+      assertion = await PasskeyHelper.get(options);
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+    final fin = await _post(
+      '/_player/auth/passkey/login/finish',
+      {
+        'challenge_id': challengeId,
+        'credential_id': assertion['credential_id'],
+        'client_data_json': assertion['client_data_json'],
+        'authenticator_data': assertion['authenticator_data'],
+        'signature': assertion['signature'],
+      },
+      auth: false,
+      timeout: const Duration(seconds: 15),
+    );
+    if (fin['ok'] == true && fin['token'] != null) {
+      _token = fin['token'].toString();
+      storage.writeWebStorage(_tokenStorageKey, _token);
+      _webUser = fin['web_user'] as Map<String, dynamic>?;
+      final b = _webUser?['bindings'] as List<dynamic>? ?? [];
+      _bindings = b.cast<Map<String, dynamic>>();
+      notifyListeners();
+    }
+    return fin;
+  }
+
+  Future<List<Map<String, dynamic>>> listPasskeys() async {
+    if (!isLoggedIn) return [];
+    final res = await _get('/_player/auth/passkey/list');
+    final list = res['passkeys'] as List<dynamic>? ?? [];
+    return list.cast<Map<String, dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> registerPasskey({String label = ''}) async {
+    if (!PasskeyHelper.isSupported) {
+      return {'ok': false, 'error': 'passkeys not supported in this browser'};
+    }
+    final startRes = await _post(
+      '/_player/auth/passkey/register/start',
+      const {},
+      timeout: const Duration(seconds: 15),
+    );
+    if (startRes['ok'] != true) return startRes;
+    final challengeId = (startRes['challenge_id'] ?? '').toString();
+    final options = (startRes['options'] as Map<String, dynamic>?) ?? const {};
+    late final Map<String, dynamic> att;
+    try {
+      att = await PasskeyHelper.create(options);
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+    return _post(
+      '/_player/auth/passkey/register/finish',
+      {
+        'challenge_id': challengeId,
+        'client_data_json': att['client_data_json'],
+        'attestation_object': att['attestation_object'],
+        'transports': att['transports'] ?? const [],
+        if (label.trim().isNotEmpty) 'label': label.trim(),
+      },
+      timeout: const Duration(seconds: 15),
+    );
+  }
+
+  Future<Map<String, dynamic>> deletePasskey(int id) =>
+      _delete('/_player/auth/passkey/$id');
 
   Future<Map<String, dynamic>> fetchMe() async {
     if (_token.isEmpty) return {'ok': false};

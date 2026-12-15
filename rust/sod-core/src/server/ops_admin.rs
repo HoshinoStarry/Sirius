@@ -1,6 +1,7 @@
 use crate::db::{
     AnnouncementRecord, CdkeyRecord, LoginBonusRecord, WebShopOfferRecord,
 };
+use crate::server::helpers::email_auth::normalize_and_validate_email;
 use crate::server::helpers::game_ops::{now_micros, send_inbox_mail};
 use crate::server::helpers::password::hash_password;
 use crate::server::helpers::sensitive_words::{
@@ -79,6 +80,7 @@ pub fn router(state: AppState) -> Router {
             post(reset_web_user_password),
         )
         .route("/_sod/web-users/:id/role", post(set_web_user_role))
+        .route("/_sod/web-users/:id/email", post(set_web_user_email))
         .route(
             "/_sod/web-users/:id/bindings/:game_user_id",
             delete(unbind_web_user_game_account),
@@ -1153,6 +1155,8 @@ async fn list_web_users(State(st): State<AppState>) -> Json<JsonValue> {
                 "web_user_id": u.web_user_id,
                 "username": u.username,
                 "display_name": u.display_name,
+                "email": u.email,
+                "email_verified": u.email_verified_at > 0,
                 "disabled": u.disabled,
                 "active_game_user_id": u.active_game_user_id,
                 "role": u.role,
@@ -1329,6 +1333,74 @@ async fn set_web_user_role(
             st.logs
                 .info("admin", format!("已设置 Web 账号 #{id} 角色为 {role}"));
             Json(json!({ "ok": true, "web_user_id": id, "role": role })).into_response()
+        }
+        Ok(false) => err_resp(StatusCode::NOT_FOUND, "web user not found"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct SetWebUserEmailReq {
+    email: String,
+}
+
+async fn set_web_user_email(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(req): Json<SetWebUserEmailReq>,
+) -> Response {
+    let Ok(Some(u)) = st.db.get_web_user_by_id(id) else {
+        return err_resp(StatusCode::NOT_FOUND, "web user not found");
+    };
+    let raw = req.email.trim();
+    let now_us = now_micros();
+    if raw.is_empty() {
+        match st.db.update_web_user_email(id, "", "", 0, now_us) {
+            Ok(true) => {
+                st.logs.info(
+                    "admin",
+                    format!("已解除 Web 账号 #{id} ({}) 的绑定邮箱", u.username),
+                );
+                return Json(json!({
+                    "ok": true,
+                    "web_user_id": id,
+                    "email": "",
+                    "email_verified": false,
+                }))
+                .into_response();
+            }
+            Ok(false) => return err_resp(StatusCode::NOT_FOUND, "web user not found"),
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    }
+
+    let cfg = st.config.read().await.clone();
+    let (norm, canon) =
+        match normalize_and_validate_email(raw, &cfg.email_verification.allowed_domains) {
+            Ok(v) => v,
+            Err(msg) => return err_resp(StatusCode::BAD_REQUEST, msg),
+        };
+    if let Ok(Some(other)) = st.db.get_web_user_by_canonical_email(&canon) {
+        if other.web_user_id != id {
+            return err_resp(StatusCode::CONFLICT, "this email address is already bound");
+        }
+    }
+    match st
+        .db
+        .update_web_user_email(id, &norm, &canon, now_us, now_us)
+    {
+        Ok(true) => {
+            st.logs.info(
+                "admin",
+                format!("已设置 Web 账号 #{id} ({}) 绑定邮箱为 {norm}", u.username),
+            );
+            Json(json!({
+                "ok": true,
+                "web_user_id": id,
+                "email": norm,
+                "email_verified": true,
+            }))
+            .into_response()
         }
         Ok(false) => err_resp(StatusCode::NOT_FOUND, "web user not found"),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),

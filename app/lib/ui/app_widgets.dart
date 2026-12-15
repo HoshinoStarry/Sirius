@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import '../l10n/app_l10n.dart';
 
 const double kMobileBreakpoint = 600;
 const double kWideBreakpoint = 800;
@@ -739,6 +741,243 @@ class SiteLogoWidget extends StatelessWidget {
         fit: BoxFit.cover,
         errorBuilder: (_, _, _) => fallback,
       ),
+    );
+  }
+}
+
+Future<bool> confirmLogoutDialog(BuildContext context) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dCtx) {
+      final cs = Theme.of(dCtx).colorScheme;
+      return AlertDialog(
+        icon: Icon(Icons.logout, color: cs.error),
+        title: Text(dCtx.tr('logout_confirm_title')),
+        content: Text(dCtx.tr('logout_confirm_body')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(false),
+            child: Text(dCtx.tr('common_cancel')),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: cs.error,
+              foregroundColor: cs.onError,
+            ),
+            onPressed: () => Navigator.of(dCtx).pop(true),
+            child: Text(dCtx.tr('portal_logout')),
+          ),
+        ],
+      );
+    },
+  );
+  return confirmed == true;
+}
+
+class TopSnackBarMessenger extends ScaffoldMessenger {
+  const TopSnackBarMessenger({super.key, required super.child});
+
+  @override
+  ScaffoldMessengerState createState() => _TopSnackBarMessengerState();
+}
+
+class _TopSnackBarController
+    implements ScaffoldFeatureController<SnackBar, SnackBarClosedReason> {
+  final Completer<SnackBarClosedReason> _done =
+      Completer<SnackBarClosedReason>();
+  @override
+  final VoidCallback close;
+  @override
+  final StateSetter? setState = null;
+
+  _TopSnackBarController(this.close);
+
+  @override
+  Future<SnackBarClosedReason> get closed => _done.future;
+
+  void complete(SnackBarClosedReason reason) {
+    if (!_done.isCompleted) {
+      _done.complete(reason);
+    }
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _TopSnackBarMessengerState extends ScaffoldMessengerState {
+  late final AnimationController _topAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+    reverseDuration: const Duration(milliseconds: 180),
+  );
+  Timer? _topTimer;
+  SnackBar? _activeSnackBar;
+  _TopSnackBarController? _activeController;
+  int _toastSeq = 0;
+
+  @override
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason> showSnackBar(
+    SnackBar snackBar, {
+    AnimationStyle? snackBarAnimationStyle,
+  }) {
+    _topTimer?.cancel();
+    _topTimer = null;
+    _activeController?.complete(SnackBarClosedReason.remove);
+
+    final ctrl = _TopSnackBarController(
+      () => hideCurrentSnackBar(reason: SnackBarClosedReason.action),
+    );
+    setState(() {
+      _toastSeq++;
+      _activeSnackBar = snackBar;
+      _activeController = ctrl;
+    });
+    _topAnim.forward(from: 0);
+    _topTimer = Timer(
+      snackBar.duration,
+      () => hideCurrentSnackBar(reason: SnackBarClosedReason.timeout),
+    );
+    return ctrl;
+  }
+
+  @override
+  void hideCurrentSnackBar({
+    SnackBarClosedReason reason = SnackBarClosedReason.hide,
+  }) {
+    _topTimer?.cancel();
+    _topTimer = null;
+    if (_activeSnackBar == null) return;
+    final seq = _toastSeq;
+    final ctrl = _activeController;
+    _topAnim.reverse().then((_) {
+      if (!mounted || _toastSeq != seq) return;
+      setState(() {
+        _activeSnackBar = null;
+        _activeController = null;
+      });
+      ctrl?.complete(reason);
+    });
+  }
+
+  @override
+  void removeCurrentSnackBar({
+    SnackBarClosedReason reason = SnackBarClosedReason.remove,
+  }) {
+    _topTimer?.cancel();
+    _topTimer = null;
+    if (_activeSnackBar == null) return;
+    final ctrl = _activeController;
+    _topAnim.value = 0;
+    setState(() {
+      _activeSnackBar = null;
+      _activeController = null;
+    });
+    ctrl?.complete(reason);
+  }
+
+  @override
+  void clearSnackBars() =>
+      removeCurrentSnackBar(reason: SnackBarClosedReason.remove);
+
+  @override
+  void dispose() {
+    _topTimer?.cancel();
+    _topAnim.dispose();
+    super.dispose();
+  }
+
+  Widget _buildTopToast(BuildContext context, SnackBar snackBar) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final snackTheme = theme.snackBarTheme;
+    final width = math.min(
+      snackTheme.width ?? 340.0,
+      MediaQuery.sizeOf(context).width - 32,
+    );
+    final bg =
+        snackBar.backgroundColor ??
+        snackTheme.backgroundColor ??
+        cs.inverseSurface;
+    final textStyle = (snackTheme.contentTextStyle ??
+            theme.textTheme.bodyMedium?.copyWith(color: cs.onInverseSurface)) ??
+        TextStyle(color: cs.onInverseSurface);
+    final curved = CurvedAnimation(
+      parent: _topAnim,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0, -0.35),
+          end: Offset.zero,
+        ).animate(curved),
+        child: Dismissible(
+          key: ValueKey(_toastSeq),
+          direction: DismissDirection.up,
+          onDismissed: (_) =>
+              removeCurrentSnackBar(reason: SnackBarClosedReason.swipe),
+          child: SizedBox(
+            width: width,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Material(
+                color: bg,
+                elevation: snackBar.elevation ?? snackTheme.elevation ?? 4,
+                shadowColor: Colors.black.withValues(alpha: 0.24),
+                shape: snackBar.shape ??
+                    snackTheme.shape ??
+                    RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: DefaultTextStyle(
+                          style: textStyle,
+                          child: snackBar.content,
+                        ),
+                      ),
+                      if (snackBar.action != null) ...[
+                        const SizedBox(width: 8),
+                        snackBar.action!,
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        super.build(context),
+        if (_activeSnackBar != null)
+          Align(
+            alignment: Alignment.topCenter,
+            child: SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: _buildTopToast(context, _activeSnackBar!),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

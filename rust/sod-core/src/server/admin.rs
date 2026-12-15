@@ -20,6 +20,7 @@ pub fn router(state: AppState) -> Router {
         .route("/_sod/logs", get(admin_logs))
         .route("/_sod/logs/clear", post(admin_logs_clear))
         .route("/_sod/config", get(admin_get_config).post(admin_set_config))
+        .route("/_sod/email/test", post(admin_test_email))
         .route("/_sod/assets/sync", post(admin_sync_assets))
         .route("/_sod/assets/sync/progress", get(admin_sync_progress))
         .route("/_sod/assets/prebuild-catalog", post(admin_prebuild_catalog))
@@ -289,24 +290,85 @@ fn mime_for_path(path: &Path) -> &'static str {
     }
 }
 
-async fn serve_web_file(web_dir: &Path, rel: &Path) -> Option<Response> {
+fn header_accepts_encoding(headers: &HeaderMap, enc: &str) -> bool {
+    headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| {
+            s.split(',').any(|part| {
+                let name = part.split(';').next().unwrap_or("").trim();
+                name.eq_ignore_ascii_case(enc)
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn append_ext(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+async fn serve_web_file(web_dir: &Path, rel: &Path, req_headers: &HeaderMap) -> Option<Response> {
     let candidate = web_dir.join(rel);
     if !candidate.is_file() {
         return None;
     }
-    let bytes = tokio::fs::read(&candidate).await.ok()?;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(mime_for_path(&candidate)),
-    );
+    let meta = tokio::fs::metadata(&candidate).await.ok()?;
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let etag_val = format!("\"{}-{mtime_secs}\"", meta.len());
+
     let ext = candidate
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if matches!(ext.as_str(), "html" | "js" | "mjs") {
+    let is_no_cache = matches!(
+        ext.as_str(),
+        "html" | "js" | "mjs" | "json" | "otf" | "ttf" | "woff" | "woff2"
+    );
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(mime_for_path(&candidate)),
+    );
+    if let Ok(hv) = HeaderValue::from_str(&etag_val) {
+        headers.insert(header::ETAG, hv);
+    }
+    headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    if is_no_cache {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    }
+
+    if let Some(inm) = req_headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
+        if inm.trim() == etag_val || inm.trim().trim_start_matches("W/") == etag_val {
+            return Some((StatusCode::NOT_MODIFIED, headers).into_response());
+        }
+    }
+
+    let br_path = append_ext(&candidate, ".br");
+    let gz_path = append_ext(&candidate, ".gz");
+    let (read_path, content_enc) =
+        if header_accepts_encoding(req_headers, "br") && br_path.is_file() {
+            (br_path, Some("br"))
+        } else if header_accepts_encoding(req_headers, "gzip") && gz_path.is_file() {
+            (gz_path, Some("gzip"))
+        } else {
+            (candidate, None)
+        };
+
+    let bytes = tokio::fs::read(&read_path).await.ok()?;
+    if let Some(enc) = content_enc {
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(enc));
     }
     Some((StatusCode::OK, headers, Body::from(bytes)).into_response())
 }
@@ -327,10 +389,10 @@ fn missing_web_notice() -> Response {
         .into_response()
 }
 
-async fn serve_web_index(State(st): State<AppState>) -> Response {
+async fn serve_web_index(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let web_dir = st.config.read().await.resolved_web_dir();
     if let Some(dir) = web_dir {
-        if let Some(resp) = serve_web_file(&dir, Path::new("index.html")).await {
+        if let Some(resp) = serve_web_file(&dir, Path::new("index.html"), &headers).await {
             return resp;
         }
     }
@@ -339,6 +401,7 @@ async fn serve_web_index(State(st): State<AppState>) -> Response {
 
 async fn serve_web_admin_asset(
     State(st): State<AppState>,
+    headers: HeaderMap,
     AxumPath(raw_path): AxumPath<String>,
 ) -> Response {
     let Some(rel) = sanitize_rel_web_path(&raw_path) else {
@@ -349,11 +412,11 @@ async fn serve_web_admin_asset(
         return missing_web_notice();
     };
     if !rel.as_os_str().is_empty() {
-        if let Some(resp) = serve_web_file(&dir, &rel).await {
+        if let Some(resp) = serve_web_file(&dir, &rel, &headers).await {
             return resp;
         }
     }
-    if let Some(resp) = serve_web_file(&dir, Path::new("index.html")).await {
+    if let Some(resp) = serve_web_file(&dir, Path::new("index.html"), &headers).await {
         return resp;
     }
     StatusCode::NOT_FOUND.into_response()
@@ -370,13 +433,13 @@ fn resolved_chart_viewer_dir(cfg: &AppConfig) -> Option<PathBuf> {
         .find(|dir| dir.join("index.html").is_file())
 }
 
-async fn serve_chart_viewer_index(State(st): State<AppState>) -> Response {
+async fn serve_chart_viewer_index(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let viewer_dir = {
         let cfg = st.config.read().await;
         resolved_chart_viewer_dir(&cfg)
     };
     if let Some(dir) = viewer_dir {
-        if let Some(resp) = serve_web_file(&dir, Path::new("index.html")).await {
+        if let Some(resp) = serve_web_file(&dir, Path::new("index.html"), &headers).await {
             return resp;
         }
     }
@@ -385,6 +448,7 @@ async fn serve_chart_viewer_index(State(st): State<AppState>) -> Response {
 
 async fn serve_chart_viewer_asset(
     State(st): State<AppState>,
+    headers: HeaderMap,
     AxumPath(raw_path): AxumPath<String>,
 ) -> Response {
     let Some(rel) = sanitize_rel_web_path(&raw_path) else {
@@ -398,11 +462,11 @@ async fn serve_chart_viewer_asset(
         return StatusCode::NOT_FOUND.into_response();
     };
     if !rel.as_os_str().is_empty() {
-        if let Some(resp) = serve_web_file(&dir, &rel).await {
+        if let Some(resp) = serve_web_file(&dir, &rel, &headers).await {
             return resp;
         }
     }
-    if let Some(resp) = serve_web_file(&dir, Path::new("index.html")).await {
+    if let Some(resp) = serve_web_file(&dir, Path::new("index.html"), &headers).await {
         return resp;
     }
     StatusCode::NOT_FOUND.into_response()
@@ -435,11 +499,11 @@ async fn serve_web_root_fallback(State(st): State<AppState>, req: Request) -> Re
         return missing_web_notice();
     };
     if !rel.as_os_str().is_empty() {
-        if let Some(resp) = serve_web_file(&dir, &rel).await {
+        if let Some(resp) = serve_web_file(&dir, &rel, req.headers()).await {
             return resp;
         }
     }
-    if let Some(resp) = serve_web_file(&dir, Path::new("index.html")).await {
+    if let Some(resp) = serve_web_file(&dir, Path::new("index.html"), req.headers()).await {
         return resp;
     }
     StatusCode::NOT_FOUND.into_response()
@@ -588,6 +652,15 @@ fn redacted_config(mut cfg: AppConfig) -> AppConfig {
     if !cfg.ugc_storage.auth_token.is_empty() {
         cfg.ugc_storage.auth_token = "***".to_string();
     }
+    if !cfg.email_verification.smtp_password.is_empty() {
+        cfg.email_verification.smtp_password = "***".to_string();
+    }
+    if !cfg.email_verification.http_api_key.is_empty() {
+        cfg.email_verification.http_api_key = "***".to_string();
+    }
+    if !cfg.turnstile.secret_key.is_empty() {
+        cfg.turnstile.secret_key = "***".to_string();
+    }
     cfg
 }
 
@@ -610,6 +683,46 @@ fn merge_json_object(dst: &mut serde_json::Value, src: &serde_json::Value, secre
 
 async fn admin_get_config(State(st): State<AppState>) -> Json<AppConfig> {
     Json(redacted_config(st.config.read().await.clone()))
+}
+
+#[derive(serde::Deserialize)]
+struct AdminTestEmailReq {
+    to_email: String,
+}
+
+async fn admin_test_email(
+    State(st): State<AppState>,
+    Json(req): Json<AdminTestEmailReq>,
+) -> Response {
+    let cfg = st.config.read().await.clone();
+    let to = req.to_email.trim();
+    if to.is_empty() || !to.contains('@') {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "invalid to_email" })),
+        )
+            .into_response();
+    }
+    match crate::server::helpers::email_auth::send_test_email(
+        &cfg.email_verification,
+        to,
+        &cfg.player_portal.site_title,
+    )
+    .await
+    {
+        Ok(()) => {
+            st.logs.info("admin", format!("发送测试邮件成功 -> {to}"));
+            Json(json!({ "ok": true })).into_response()
+        }
+        Err(e) => {
+            st.logs.warn("admin", format!("发送测试邮件失败 -> {to}: {e}"));
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            )
+                .into_response()
+        }
+    }
 }
 
 async fn admin_set_config(
@@ -652,6 +765,28 @@ async fn admin_set_config(
             } else if k == "ugc_storage" {
                 if let Some(dst) = base_map.get_mut("ugc_storage") {
                     merge_json_object(dst, v, Some("auth_token"));
+                } else {
+                    base_map.insert(k.clone(), v.clone());
+                }
+            } else if k == "email_verification" {
+                if let Some(dst) = base_map.get_mut("email_verification") {
+                    merge_json_object(dst, v, Some("smtp_password"));
+                    // Also preserve http_api_key if "***"
+                    if let (Some(dmap), Some(smap)) = (dst.as_object_mut(), v.as_object()) {
+                        if smap.get("http_api_key").and_then(|x| x.as_str()) == Some("***") {
+                            if let Ok(orig_val) = serde_json::to_value(&old_cfg.email_verification) {
+                                if let Some(orig_key) = orig_val.get("http_api_key") {
+                                    dmap.insert("http_api_key".to_string(), orig_key.clone());
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    base_map.insert(k.clone(), v.clone());
+                }
+            } else if k == "turnstile" {
+                if let Some(dst) = base_map.get_mut("turnstile") {
+                    merge_json_object(dst, v, Some("secret_key"));
                 } else {
                     base_map.insert(k.clone(), v.clone());
                 }

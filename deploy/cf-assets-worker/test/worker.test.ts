@@ -202,7 +202,7 @@ test("handleAssetRequest resolves iOS patches, exact aliases, and chunked files"
 
   // 1) 1-byte iOS patch
   const r1 = await handleAssetRequest(
-    new Request("https://sod-assets.hoshino.games/production/2d-assets/iOS/1.96.0/stamps/1.bundle"),
+    new Request("https://assets.sirius.hoshino.games/production/2d-assets/iOS/1.96.0/stamps/1.bundle"),
     mockFetcher,
     index,
   );
@@ -211,7 +211,7 @@ test("handleAssetRequest resolves iOS patches, exact aliases, and chunked files"
 
   // 2) Exact iOS alias
   const r2 = await handleAssetRequest(
-    new Request("https://sod-assets.hoshino.games/cri-assets/ios/cri/1001.acb.bundle"),
+    new Request("https://assets.sirius.hoshino.games/cri-assets/ios/cri/1001.acb.bundle"),
     mockFetcher,
     index,
   );
@@ -220,7 +220,7 @@ test("handleAssetRequest resolves iOS patches, exact aliases, and chunked files"
 
   // 3) Chunked + multi-byte patch + Range
   const r3 = await handleAssetRequest(
-    new Request("https://sod-assets.hoshino.games/3d-assets/ios/anim/a.bundle", {
+    new Request("https://assets.sirius.hoshino.games/3d-assets/ios/anim/a.bundle", {
       headers: { Range: "bytes=1-5" },
     }),
     mockFetcher,
@@ -232,7 +232,7 @@ test("handleAssetRequest resolves iOS patches, exact aliases, and chunked files"
 
   // 4) Catalog excluded
   const r4 = await handleAssetRequest(
-    new Request("https://sod-assets.hoshino.games/2d-assets/android/catalog.json"),
+    new Request("https://assets.sirius.hoshino.games/2d-assets/android/catalog.json"),
     mockFetcher,
     index,
   );
@@ -240,7 +240,7 @@ test("handleAssetRequest resolves iOS patches, exact aliases, and chunked files"
 
   // 5) Direct __chunks blocked
   const r5 = await handleAssetRequest(
-    new Request("https://sod-assets.hoshino.games/__chunks/abc123.000"),
+    new Request("https://assets.sirius.hoshino.games/__chunks/abc123.000"),
     mockFetcher,
     index,
   );
@@ -338,7 +338,7 @@ test("handleAssetRequest handles public /ugc/* and authenticated /_ugc/* R2 endp
 
   // 1) Auth rejected without or with wrong token
   const unauth = await handleAssetRequest(
-    new Request("https://sod-assets.hoshino.games/_ugc/custom_charts/20001/1.enc", {
+    new Request("https://assets.sirius.hoshino.games/_ugc/custom_charts/20001/1.enc", {
       method: "PUT",
       body: new Uint8Array([1, 2, 3]),
     }),
@@ -350,7 +350,7 @@ test("handleAssetRequest handles public /ugc/* and authenticated /_ugc/* R2 endp
   assert.equal(unauth.status, 401);
 
   const wrongAuth = await handleAssetRequest(
-    new Request("https://sod-assets.hoshino.games/_ugc/custom_charts/20001/1.enc", {
+    new Request("https://assets.sirius.hoshino.games/_ugc/custom_charts/20001/1.enc", {
       method: "PUT",
       headers: { Authorization: "Bearer wrong" },
       body: new Uint8Array([1, 2, 3]),
@@ -365,7 +365,7 @@ test("handleAssetRequest handles public /ugc/* and authenticated /_ugc/* R2 endp
   // 2) PUT via /_ugc
   const payload = new Uint8Array([10, 20, 30, 40, 50]);
   const putRes = await handleAssetRequest(
-    new Request("https://sod-assets.hoshino.games/_ugc/custom_charts/20001/1.enc", {
+    new Request("https://assets.sirius.hoshino.games/_ugc/custom_charts/20001/1.enc", {
       method: "PUT",
       headers: { Authorization: `Bearer ${token}` },
       body: payload,
@@ -382,7 +382,7 @@ test("handleAssetRequest handles public /ugc/* and authenticated /_ugc/* R2 endp
 
   // 3) Public GET & Range via /ugc/
   const pubGet = await handleAssetRequest(
-    new Request("https://sod-assets.hoshino.games/ugc/custom_charts/20001/1.enc"),
+    new Request("https://assets.sirius.hoshino.games/ugc/custom_charts/20001/1.enc"),
     mockAssets,
     emptyIndex,
     mockBucket,
@@ -392,7 +392,7 @@ test("handleAssetRequest handles public /ugc/* and authenticated /_ugc/* R2 endp
   assert.deepEqual(Array.from(new Uint8Array(await pubGet.arrayBuffer())), [10, 20, 30, 40, 50]);
 
   const pubRange = await handleAssetRequest(
-    new Request("https://sod-assets.hoshino.games/ugc/custom_charts/20001/1.enc", {
+    new Request("https://assets.sirius.hoshino.games/ugc/custom_charts/20001/1.enc", {
       headers: { Range: "bytes=1-3" },
     }),
     mockAssets,
@@ -406,7 +406,7 @@ test("handleAssetRequest handles public /ugc/* and authenticated /_ugc/* R2 endp
 
   // 4) LIST via /_ugc
   const listRes = await handleAssetRequest(
-    new Request("https://sod-assets.hoshino.games/_ugc?prefix=custom_charts/", {
+    new Request("https://assets.sirius.hoshino.games/_ugc?prefix=custom_charts/", {
       headers: { Authorization: `Bearer ${token}` },
     }),
     mockAssets,
@@ -421,7 +421,7 @@ test("handleAssetRequest handles public /ugc/* and authenticated /_ugc/* R2 endp
 
   // 5) DELETE via /_ugc
   const delRes = await handleAssetRequest(
-    new Request("https://sod-assets.hoshino.games/_ugc/custom_charts/20001/1.enc", {
+    new Request("https://assets.sirius.hoshino.games/_ugc/custom_charts/20001/1.enc", {
       method: "DELETE",
       headers: { Authorization: `Bearer ${token}` },
     }),
@@ -433,7 +433,7 @@ test("handleAssetRequest handles public /ugc/* and authenticated /_ugc/* R2 endp
   assert.equal(delRes.status, 200);
 
   const afterDel = await handleAssetRequest(
-    new Request("https://sod-assets.hoshino.games/ugc/custom_charts/20001/1.enc"),
+    new Request("https://assets.sirius.hoshino.games/ugc/custom_charts/20001/1.enc"),
     mockAssets,
     emptyIndex,
     mockBucket,

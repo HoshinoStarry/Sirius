@@ -206,9 +206,12 @@ class _PlayerPortalShellState extends State<PlayerPortalShell> {
                   ListTile(
                     leading: Icon(Icons.logout, size: 20, color: cs.error),
                     title: Text(ctx.tr('portal_logout'), style: TextStyle(color: cs.error)),
-                    onTap: () {
+                    onTap: () async {
                       Navigator.of(ctx).pop();
-                      _api.logout();
+                      final ok = await confirmLogoutDialog(context);
+                      if (ok && mounted) {
+                        _api.logout();
+                      }
                     },
                   ),
                 ],

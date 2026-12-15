@@ -466,6 +466,44 @@ class _UserDetailScreenState extends State<UserDetailScreen> with SingleTickerPr
     _snack(res?['ok'] == true ? doneMsg : failMsg);
   }
 
+  Future<void> _setWebEmailDialog(int wid, String username, String currentEmail) async {
+    final updatedMsg = context.tr('users_email_updated');
+    final clearedMsg = context.tr('users_email_cleared');
+    final failMsg = context.tr('common_op_failed');
+    final ctrl = TextEditingController(text: currentEmail);
+    final nextEmail = await showResponsiveSheet<String>(
+      context: context,
+      title: context.trFmt('users_set_email_title', {'name': username}),
+      builder: (ctx) => TextField(
+        controller: ctrl,
+        keyboardType: TextInputType.emailAddress,
+        decoration: InputDecoration(
+          labelText: ctx.tr('portal_email'),
+          helperText: ctx.tr('users_email_hint_empty'),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(context.tr('common_cancel'))),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(ctrl.text.trim()),
+          child: Text(context.tr('common_confirm')),
+        ),
+      ],
+    );
+    ctrl.dispose();
+    if (nextEmail == null) return;
+    setState(() => _busy = true);
+    final res = await widget.bridge.setWebUserEmail(wid, nextEmail);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (res?['ok'] == true) {
+      _snack(nextEmail.isEmpty ? clearedMsg : updatedMsg);
+      await _loadAll();
+    } else {
+      _snack((res?['error'] ?? failMsg).toString());
+    }
+  }
+
   Future<void> _confirmUnbindWebUser(int wid, String username) async {
     final unboundMsg = context.tr('users_unbound');
     final failMsg = context.tr('users_unbind_failed');
@@ -742,6 +780,7 @@ class _UserDetailScreenState extends State<UserDetailScreen> with SingleTickerPr
     final wid = (webObj?['web_user_id'] as num?)?.toInt() ?? 0;
     final webUsername = (webObj?['username'] ?? '').toString();
     final webDisplayName = (webObj?['display_name'] ?? '').toString();
+    final webEmail = (webObj?['email'] ?? '').toString().trim();
     final webRole = (webObj?['role'] ?? 'player').toString();
     final isWebAdmin = webRole == 'admin';
     final webDisabled = webObj?['disabled'] == true || webObj?['disabled'] == 1;
@@ -815,6 +854,13 @@ class _UserDetailScreenState extends State<UserDetailScreen> with SingleTickerPr
                                 label: isWebAdmin ? context.tr('users_role_admin') : context.tr('users_role_player'),
                                 backgroundColor: isWebAdmin ? cs.primaryContainer : cs.surfaceContainerHighest,
                                 foregroundColor: isWebAdmin ? cs.onPrimaryContainer : cs.onSurfaceVariant,
+                              ),
+                            if (webObj != null && webEmail.isNotEmpty)
+                              InlineBadge(
+                                icon: Icons.mail_outline,
+                                label: webEmail,
+                                backgroundColor: cs.surfaceContainerHighest,
+                                foregroundColor: cs.onSurfaceVariant,
                               ),
                             if (isSelf)
                               InlineBadge(
@@ -908,6 +954,11 @@ class _UserDetailScreenState extends State<UserDetailScreen> with SingleTickerPr
                     OutlinedButton(
                       onPressed: _busy ? null : () => _resetWebPasswordDialog(wid, webUsername),
                       child: Text(context.tr('users_reset_pw')),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : () => _setWebEmailDialog(wid, webUsername, webEmail),
+                      icon: const Icon(Icons.mail_outline, size: 16),
+                      label: Text(context.tr('users_set_email')),
                     ),
                     FilledButton.tonal(
                       onPressed: (!_busy && !disableLocked)

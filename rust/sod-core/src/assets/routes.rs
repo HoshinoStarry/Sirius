@@ -1,6 +1,8 @@
 use crate::assets::catalog::{content_md5, CatalogService};
 use crate::assets::masterdata::MasterDataStore;
-use crate::assets::remote_storage::{fetch_s3_asset, fetch_webdav_asset, resolve_safe_local_path};
+use crate::assets::remote_storage::{
+    build_webdav_redirect_url, fetch_s3_asset, fetch_webdav_asset, resolve_safe_local_path,
+};
 use crate::assets::streamer::AssetStreamer;
 use crate::config::AppConfig;
 use crate::db::Db;
@@ -112,6 +114,22 @@ async fn remote_asset_forward_mw(
         }
     }
     next.run(req).await
+}
+
+fn is_cf_origin_fallback(headers: &HeaderMap) -> bool {
+    headers.get("x-sod-cf-origin").is_some()
+}
+
+fn redirect_response(location: String) -> Response {
+    let mut headers = HeaderMap::new();
+    if let Ok(v) = HeaderValue::from_str(&location) {
+        headers.insert(header::LOCATION, v);
+    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=3600"),
+    );
+    (StatusCode::FOUND, headers).into_response()
 }
 
 fn stream_reqwest_response(resp: reqwest::Response) -> Response {
@@ -353,6 +371,7 @@ fn extract_custom_music_config_delay(music_override_json: &str) -> Option<f64> {
 
 async fn asset_notation(
     State(st): State<AssetRouterState>,
+    headers: HeaderMap,
     AxumPath((music_id, filename)): AxumPath<(String, String)>,
 ) -> Response {
     let cfg = st.config.read().await.clone();
@@ -468,16 +487,21 @@ async fn asset_notation(
     }
 
     // 3) WebDAV / S3
-    if let Some(resp) = try_fetch_remote_unpacked(
-        &cfg,
-        &[
-            &parts,
-            &["production", "Notations", music_id.as_str(), filename.as_str()],
-        ],
-    )
-    .await
-    {
-        return resp;
+    if !is_cf_origin_fallback(&headers) {
+        if let Some(loc) = build_webdav_redirect_url(&cfg.webdav_assets, &parts) {
+            return redirect_response(loc);
+        }
+        if let Some(resp) = try_fetch_remote_unpacked(
+            &cfg,
+            &[
+                &parts,
+                &["production", "Notations", music_id.as_str(), filename.as_str()],
+            ],
+        )
+        .await
+        {
+            return resp;
+        }
     }
 
     // 4) ZIP streaming (only if enabled)
@@ -508,6 +532,7 @@ async fn serve_shared_category(
     cfg: &AppConfig,
     category: &str,
     filepath: &str,
+    is_cf_origin: bool,
 ) -> Response {
     let rel = filepath.trim_start_matches('/');
 
@@ -520,13 +545,18 @@ async fn serve_shared_category(
     }
 
     // WebDAV / S3
-    if let Some(resp) = try_fetch_remote_unpacked(
-        cfg,
-        &[&[category, rel], &["production", category, rel]],
-    )
-    .await
-    {
-        return resp;
+    if !is_cf_origin {
+        if let Some(loc) = build_webdav_redirect_url(&cfg.webdav_assets, &[category, rel]) {
+            return redirect_response(loc);
+        }
+        if let Some(resp) = try_fetch_remote_unpacked(
+            cfg,
+            &[&[category, rel], &["production", category, rel]],
+        )
+        .await
+        {
+            return resp;
+        }
     }
 
     if cfg.disable_zip_streaming {
@@ -718,8 +748,10 @@ fn octet_or_image_response(bytes: Vec<u8>, matched_name: &str) -> Response {
 
 async fn asset_static_content(
     State(st): State<AssetRouterState>,
+    headers: HeaderMap,
     AxumPath(filepath): AxumPath<String>,
 ) -> Response {
+    let is_cf_origin = is_cf_origin_fallback(&headers);
     let cfg = st.config.read().await.clone();
     let static_dir = cfg.static_uploads_dir();
     let rel = filepath.trim_start_matches('/');
@@ -799,7 +831,7 @@ async fn asset_static_content(
                 }
             }
         }
-        return serve_shared_category(&st, &cfg, "static-assets", &filepath).await;
+        return serve_shared_category(&st, &cfg, "static-assets", &filepath, is_cf_origin).await;
     }
 
     for cand in &candidates {
@@ -827,7 +859,7 @@ async fn asset_static_content(
         }
     }
 
-    serve_shared_category(&st, &cfg, "static-assets", &filepath).await
+    serve_shared_category(&st, &cfg, "static-assets", &filepath, is_cf_origin).await
 }
 
 fn strip_virtual_ext(cand: &str) -> &str {
@@ -887,10 +919,18 @@ async fn asset_photo_content(
 
 async fn asset_scene_content(
     State(st): State<AssetRouterState>,
+    headers: HeaderMap,
     AxumPath(filepath): AxumPath<String>,
 ) -> Response {
     let cfg = st.config.read().await.clone();
-    serve_shared_category(&st, &cfg, "scenes", &filepath).await
+    serve_shared_category(
+        &st,
+        &cfg,
+        "scenes",
+        &filepath,
+        is_cf_origin_fallback(&headers),
+    )
+    .await
 }
 
 fn extract_criware_music_id_and_ext(rel: &str) -> Option<(i64, &'static str)> {
@@ -1066,6 +1106,7 @@ async fn try_serve_custom_production_bundle(
 
 async fn asset_production(
     State(st): State<AssetRouterState>,
+    headers: HeaderMap,
     AxumPath((kind, platform, version, filepath)): AxumPath<(String, String, String, String)>,
 ) -> Response {
     let cfg = st.config.read().await.clone();
@@ -1119,19 +1160,31 @@ async fn asset_production(
     }
 
     // 2) WebDAV / S3
-    if let Some(resp) = try_fetch_remote_unpacked(
-        &cfg,
-        &[
-            &[kind.as_str(), plat.as_str(), rel],
-            &["production", kind.as_str(), plat.as_str(), version.as_str(), rel],
-            &["2d-assets", plat.as_str(), rel],
-            &["3d-assets", plat.as_str(), rel],
-            &["cri-assets", plat.as_str(), rel],
-        ],
-    )
-    .await
-    {
-        return resp;
+    let is_cf_origin = is_cf_origin_fallback(&headers);
+    let is_catalog_req = rel.ends_with(".hash") || rel.ends_with(".json.br") || rel.ends_with(".json");
+    if !is_cf_origin {
+        if !is_catalog_req {
+            if let Some(loc) = build_webdav_redirect_url(
+                &cfg.webdav_assets,
+                &[kind.as_str(), plat.as_str(), rel],
+            ) {
+                return redirect_response(loc);
+            }
+        }
+        if let Some(resp) = try_fetch_remote_unpacked(
+            &cfg,
+            &[
+                &[kind.as_str(), plat.as_str(), rel],
+                &["production", kind.as_str(), plat.as_str(), version.as_str(), rel],
+                &["2d-assets", plat.as_str(), rel],
+                &["3d-assets", plat.as_str(), rel],
+                &["cri-assets", plat.as_str(), rel],
+            ],
+        )
+        .await
+        {
+            return resp;
+        }
     }
 
     // 3) Unpacked / cached Catalog (.hash / .json.br / .json) — works even with disable_zip_streaming = true

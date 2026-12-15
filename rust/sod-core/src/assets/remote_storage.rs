@@ -273,6 +273,14 @@ fn apply_webdav_auth(
     req
 }
 
+pub fn build_webdav_redirect_url(cfg: &WebDavAssetConfig, rel_parts: &[&str]) -> Option<String> {
+    if !cfg.enabled || !cfg.redirect_client || cfg.base_url.trim().is_empty() {
+        return None;
+    }
+    let parts = sanitize_rel_parts(rel_parts)?;
+    build_webdav_url(cfg, &parts).ok()
+}
+
 pub async fn fetch_webdav_asset(
     cfg: &WebDavAssetConfig,
     rel_parts: &[&str],

@@ -99,7 +99,7 @@ def upload_file(endpoint: str, token: str, key: str, path: Path) -> tuple[int, s
 def main() -> int:
     parser = argparse.ArgumentParser(description="Sync local UGC files to Cloudflare R2 via Worker API")
     parser.add_argument("--data-dir", default="/var/lib/server-of-dreams")
-    parser.add_argument("--endpoint", default="https://sod-assets.hoshino.games")
+    parser.add_argument("--endpoint", default="https://assets.sirius.hoshino.games")
     parser.add_argument("--token-env", default="UGC_AUTH_TOKEN")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()

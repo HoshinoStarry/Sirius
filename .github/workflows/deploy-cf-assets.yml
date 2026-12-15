@@ -78,5 +78,5 @@ jobs:
       - name: Verify live edge health
         if: ${{ !inputs.dry_run }}
         run: |
-          curl -fsS https://sod-assets.hoshino.games/healthz
+          curl -fsS https://assets.sirius.hoshino.games/healthz
           echo ""

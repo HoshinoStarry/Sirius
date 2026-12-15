@@ -106,6 +106,9 @@ class _SodMobileAppState extends State<SodMobileApp> {
                 seedColor: _themeCtrl.seedColor,
                 variant: _themeCtrl.variant,
               ),
+              builder: (context, child) => TopSnackBarMessenger(
+                child: child ?? const SizedBox.shrink(),
+              ),
               home: _isAdmin
                   ? HomeShell(
                       initialTab: _adminInitialTab ?? 0,
@@ -439,10 +442,13 @@ class _HomeShellState extends State<HomeShell> {
                   ListTile(
                     leading: Icon(Icons.logout, size: 20, color: cs.error),
                     title: Text(ctx.tr('admin_logout'), style: TextStyle(color: cs.error)),
-                    onTap: () {
+                    onTap: () async {
                       Navigator.of(ctx).pop();
-                      _bridge.clearAdminAuth();
-                      _checkWebAdminAuth();
+                      final ok = await confirmLogoutDialog(context);
+                      if (ok && mounted) {
+                        _bridge.clearAdminAuth();
+                        _checkWebAdminAuth();
+                      }
                     },
                   ),
                 ],

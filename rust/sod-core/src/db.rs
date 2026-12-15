@@ -160,8 +160,39 @@ const MYSQL_SCHEMA_DDL: &[&str] = &[
         disabled BIGINT NOT NULL DEFAULT 0,
         active_game_user_id BIGINT NULL,
         role VARCHAR(32) NOT NULL DEFAULT 'player',
+        email VARCHAR(255) NOT NULL DEFAULT '',
+        canonical_email VARCHAR(255) NOT NULL DEFAULT '',
+        email_verified_at BIGINT NOT NULL DEFAULT 0,
         created_at BIGINT NOT NULL DEFAULT 0,
-        updated_at BIGINT NOT NULL DEFAULT 0
+        updated_at BIGINT NOT NULL DEFAULT 0,
+        INDEX idx_web_users_canonical_email (canonical_email)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+    "CREATE TABLE IF NOT EXISTS email_verification_codes (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        purpose VARCHAR(32) NOT NULL,
+        email VARCHAR(255) NOT NULL,
+        canonical_email VARCHAR(255) NOT NULL,
+        code_hash VARCHAR(128) NOT NULL,
+        client_ip VARCHAR(64) NOT NULL DEFAULT '',
+        attempts BIGINT NOT NULL DEFAULT 0,
+        consumed BIGINT NOT NULL DEFAULT 0,
+        created_at BIGINT NOT NULL,
+        expires_at BIGINT NOT NULL,
+        INDEX idx_email_codes_lookup (canonical_email, purpose, consumed, created_at),
+        INDEX idx_email_codes_ip (client_ip, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+    "CREATE TABLE IF NOT EXISTS web_passkeys (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        web_user_id BIGINT NOT NULL,
+        credential_id VARCHAR(512) NOT NULL UNIQUE,
+        public_key_cose TEXT NOT NULL,
+        alg INT NOT NULL,
+        sign_count BIGINT NOT NULL DEFAULT 0,
+        label VARCHAR(128) NOT NULL DEFAULT '',
+        transports VARCHAR(255) NOT NULL DEFAULT '',
+        created_at BIGINT NOT NULL,
+        last_used_at BIGINT NOT NULL DEFAULT 0,
+        INDEX idx_web_passkeys_user (web_user_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     "CREATE TABLE IF NOT EXISTS web_user_game_bindings (
         web_user_id BIGINT NOT NULL UNIQUE,
@@ -559,8 +590,25 @@ pub struct WebUserRow {
     pub disabled: bool,
     pub active_game_user_id: Option<i64>,
     pub role: String,
+    pub email: String,
+    pub canonical_email: String,
+    pub email_verified_at: i64,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct WebPasskeyRow {
+    pub id: i64,
+    pub web_user_id: i64,
+    pub credential_id: String,
+    pub public_key_cose: String,
+    pub alg: i32,
+    pub sign_count: u32,
+    pub label: String,
+    pub transports: String,
+    pub created_at: i64,
+    pub last_used_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1077,9 +1125,44 @@ impl Db {
                 disabled INTEGER NOT NULL DEFAULT 0,
                 active_game_user_id INTEGER,
                 role TEXT NOT NULL DEFAULT 'player',
+                email TEXT NOT NULL DEFAULT '',
+                canonical_email TEXT NOT NULL DEFAULT '',
+                email_verified_at INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS email_verification_codes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                purpose TEXT NOT NULL,
+                email TEXT NOT NULL,
+                canonical_email TEXT NOT NULL,
+                code_hash TEXT NOT NULL,
+                client_ip TEXT NOT NULL DEFAULT '',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                consumed INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_email_codes_lookup
+                ON email_verification_codes (canonical_email, purpose, consumed, created_at);
+            CREATE INDEX IF NOT EXISTS idx_email_codes_ip
+                ON email_verification_codes (client_ip, created_at);
+
+            CREATE TABLE IF NOT EXISTS web_passkeys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                web_user_id INTEGER NOT NULL,
+                credential_id TEXT NOT NULL UNIQUE,
+                public_key_cose TEXT NOT NULL,
+                alg INTEGER NOT NULL,
+                sign_count INTEGER NOT NULL DEFAULT 0,
+                label TEXT NOT NULL DEFAULT '',
+                transports TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                last_used_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_web_passkeys_user
+                ON web_passkeys (web_user_id);
 
             CREATE TABLE IF NOT EXISTS web_user_game_bindings (
                 web_user_id INTEGER UNIQUE NOT NULL,
@@ -1463,6 +1546,25 @@ impl Db {
                 "ALTER TABLE web_users ADD COLUMN role TEXT NOT NULL DEFAULT 'player';",
             )?;
         }
+        if !web_user_cols.contains("email") {
+            conn.execute_batch(
+                "ALTER TABLE web_users ADD COLUMN email TEXT NOT NULL DEFAULT '';",
+            )?;
+        }
+        if !web_user_cols.contains("canonical_email") {
+            conn.execute_batch(
+                "ALTER TABLE web_users ADD COLUMN canonical_email TEXT NOT NULL DEFAULT '';",
+            )?;
+        }
+        if !web_user_cols.contains("email_verified_at") {
+            conn.execute_batch(
+                "ALTER TABLE web_users ADD COLUMN email_verified_at INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
+        conn.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_web_users_canonical_email
+             ON web_users (canonical_email) WHERE canonical_email <> '';",
+        )?;
 
         // Idempotent incremental warned_until column on accounts
         let account_cols: std::collections::HashSet<String> = {
@@ -2914,6 +3016,9 @@ impl Db {
             role,
             created_at: r.get(6)?,
             updated_at: r.get(7)?,
+            email: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
+            canonical_email: r.get::<_, Option<String>>(10)?.unwrap_or_default(),
+            email_verified_at: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
         })
     }
 
@@ -2927,8 +3032,8 @@ impl Db {
         dispatch_mysql!(self, create_web_user, username, display_name, password_hash, now);
         let conn = self.sqlite().lock().unwrap();
         conn.execute(
-            "INSERT INTO web_users (username, display_name, password_hash, disabled, active_game_user_id, role, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 0, NULL, 'player', ?4, ?4)",
+            "INSERT INTO web_users (username, display_name, password_hash, disabled, active_game_user_id, role, email, canonical_email, email_verified_at, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 0, NULL, 'player', '', '', 0, ?4, ?4)",
             params![username, display_name, password_hash, now],
         )?;
         Ok(conn.last_insert_rowid())
@@ -2939,7 +3044,7 @@ impl Db {
         let conn = self.sqlite().lock().unwrap();
         Ok(conn
             .query_row(
-                "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role
+                "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role, email, canonical_email, email_verified_at
                  FROM web_users WHERE web_user_id = ?1",
                 params![web_user_id],
                 Self::map_web_user_row,
@@ -2952,7 +3057,7 @@ impl Db {
         let conn = self.sqlite().lock().unwrap();
         Ok(conn
             .query_row(
-                "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role
+                "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role, email, canonical_email, email_verified_at
                  FROM web_users WHERE username = ?1",
                 params![username],
                 Self::map_web_user_row,
@@ -2960,11 +3065,284 @@ impl Db {
             .optional()?)
     }
 
+    pub fn get_web_user_by_canonical_email(&self, canonical_email: &str) -> Result<Option<WebUserRow>> {
+        dispatch_mysql!(self, get_web_user_by_canonical_email, canonical_email);
+        if canonical_email.trim().is_empty() {
+            return Ok(None);
+        }
+        let conn = self.sqlite().lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role, email, canonical_email, email_verified_at
+                 FROM web_users WHERE canonical_email = ?1",
+                params![canonical_email],
+                Self::map_web_user_row,
+            )
+            .optional()?)
+    }
+
+    pub fn update_web_user_email(
+        &self,
+        web_user_id: i64,
+        email: &str,
+        canonical_email: &str,
+        verified_at: i64,
+        now: i64,
+    ) -> Result<bool> {
+        dispatch_mysql!(self, update_web_user_email, web_user_id, email, canonical_email, verified_at, now);
+        let conn = self.sqlite().lock().unwrap();
+        let affected = conn.execute(
+            "UPDATE web_users SET email = ?1, canonical_email = ?2, email_verified_at = ?3, updated_at = ?4 WHERE web_user_id = ?5",
+            params![email, canonical_email, verified_at, now, web_user_id],
+        )?;
+        Ok(affected > 0)
+    }
+
+    pub fn latest_email_code_created_at(&self, canonical_email: &str, purpose: &str) -> Result<Option<i64>> {
+        dispatch_mysql!(self, latest_email_code_created_at, canonical_email, purpose);
+        let conn = self.sqlite().lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT created_at FROM email_verification_codes
+                 WHERE canonical_email = ?1 AND purpose = ?2
+                 ORDER BY id DESC LIMIT 1",
+                params![canonical_email, purpose],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn count_recent_email_codes_by_email(&self, canonical_email: &str, since_micros: i64) -> Result<i64> {
+        dispatch_mysql!(self, count_recent_email_codes_by_email, canonical_email, since_micros);
+        let conn = self.sqlite().lock().unwrap();
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM email_verification_codes
+             WHERE canonical_email = ?1 AND created_at >= ?2",
+            params![canonical_email, since_micros],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn count_recent_email_codes_by_ip(&self, client_ip: &str, since_micros: i64) -> Result<i64> {
+        dispatch_mysql!(self, count_recent_email_codes_by_ip, client_ip, since_micros);
+        if client_ip.trim().is_empty() {
+            return Ok(0);
+        }
+        let conn = self.sqlite().lock().unwrap();
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM email_verification_codes
+             WHERE client_ip = ?1 AND created_at >= ?2",
+            params![client_ip, since_micros],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn insert_email_verification_code(
+        &self,
+        purpose: &str,
+        email: &str,
+        canonical_email: &str,
+        code_hash: &str,
+        client_ip: &str,
+        created_at: i64,
+        expires_at: i64,
+    ) -> Result<i64> {
+        dispatch_mysql!(
+            self,
+            insert_email_verification_code,
+            purpose,
+            email,
+            canonical_email,
+            code_hash,
+            client_ip,
+            created_at,
+            expires_at
+        );
+        let conn = self.sqlite().lock().unwrap();
+        conn.execute(
+            "INSERT INTO email_verification_codes (purpose, email, canonical_email, code_hash, client_ip, attempts, consumed, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, ?6, ?7)",
+            params![purpose, email, canonical_email, code_hash, client_ip, created_at, expires_at],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn verify_and_consume_email_code(
+        &self,
+        purpose: &str,
+        canonical_email: &str,
+        code_hash: &str,
+        now_micros: i64,
+        max_attempts: i64,
+    ) -> Result<bool> {
+        dispatch_mysql!(
+            self,
+            verify_and_consume_email_code,
+            purpose,
+            canonical_email,
+            code_hash,
+            now_micros,
+            max_attempts
+        );
+        let conn = self.sqlite().lock().unwrap();
+        let row: Option<(i64, String, i64, i64)> = conn
+            .query_row(
+                "SELECT id, code_hash, attempts, expires_at
+                 FROM email_verification_codes
+                 WHERE canonical_email = ?1 AND purpose = ?2 AND consumed = 0
+                 ORDER BY id DESC LIMIT 1",
+                params![canonical_email, purpose],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((id, stored_hash, attempts, expires_at)) = row else {
+            return Ok(false);
+        };
+        if expires_at < now_micros || attempts >= max_attempts {
+            return Ok(false);
+        }
+        if stored_hash == code_hash {
+            conn.execute(
+                "UPDATE email_verification_codes SET consumed = 1 WHERE id = ?1",
+                params![id],
+            )?;
+            Ok(true)
+        } else {
+            conn.execute(
+                "UPDATE email_verification_codes SET attempts = attempts + 1 WHERE id = ?1",
+                params![id],
+            )?;
+            Ok(false)
+        }
+    }
+
+    pub fn insert_web_passkey(
+        &self,
+        web_user_id: i64,
+        credential_id: &str,
+        public_key_cose: &str,
+        alg: i32,
+        sign_count: u32,
+        label: &str,
+        transports: &str,
+        created_at: i64,
+    ) -> Result<i64> {
+        dispatch_mysql!(
+            self,
+            insert_web_passkey,
+            web_user_id,
+            credential_id,
+            public_key_cose,
+            alg,
+            sign_count,
+            label,
+            transports,
+            created_at
+        );
+        let conn = self.sqlite().lock().unwrap();
+        conn.execute(
+            "INSERT INTO web_passkeys (web_user_id, credential_id, public_key_cose, alg, sign_count, label, transports, created_at, last_used_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+            params![
+                web_user_id,
+                credential_id,
+                public_key_cose,
+                alg,
+                i64::from(sign_count),
+                label,
+                transports,
+                created_at
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_web_passkeys_by_user(&self, web_user_id: i64) -> Result<Vec<WebPasskeyRow>> {
+        dispatch_mysql!(self, list_web_passkeys_by_user, web_user_id);
+        let conn = self.sqlite().lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, web_user_id, credential_id, public_key_cose, alg, sign_count, label, transports, created_at, last_used_at
+             FROM web_passkeys WHERE web_user_id = ?1 ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![web_user_id], |r| {
+            let sc: i64 = r.get(5)?;
+            Ok(WebPasskeyRow {
+                id: r.get(0)?,
+                web_user_id: r.get(1)?,
+                credential_id: r.get(2)?,
+                public_key_cose: r.get(3)?,
+                alg: r.get(4)?,
+                sign_count: sc.max(0) as u32,
+                label: r.get(6)?,
+                transports: r.get(7)?,
+                created_at: r.get(8)?,
+                last_used_at: r.get(9)?,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn get_web_passkey_by_credential_id(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<WebPasskeyRow>> {
+        dispatch_mysql!(self, get_web_passkey_by_credential_id, credential_id);
+        let conn = self.sqlite().lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT id, web_user_id, credential_id, public_key_cose, alg, sign_count, label, transports, created_at, last_used_at
+                 FROM web_passkeys WHERE credential_id = ?1 LIMIT 1",
+                params![credential_id],
+                |r| {
+                    let sc: i64 = r.get(5)?;
+                    Ok(WebPasskeyRow {
+                        id: r.get(0)?,
+                        web_user_id: r.get(1)?,
+                        credential_id: r.get(2)?,
+                        public_key_cose: r.get(3)?,
+                        alg: r.get(4)?,
+                        sign_count: sc.max(0) as u32,
+                        label: r.get(6)?,
+                        transports: r.get(7)?,
+                        created_at: r.get(8)?,
+                        last_used_at: r.get(9)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn update_web_passkey_usage(
+        &self,
+        id: i64,
+        sign_count: u32,
+        last_used_at: i64,
+    ) -> Result<()> {
+        dispatch_mysql!(self, update_web_passkey_usage, id, sign_count, last_used_at);
+        let conn = self.sqlite().lock().unwrap();
+        conn.execute(
+            "UPDATE web_passkeys SET sign_count = ?1, last_used_at = ?2 WHERE id = ?3",
+            params![i64::from(sign_count), last_used_at, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_web_passkey(&self, id: i64, web_user_id: i64) -> Result<bool> {
+        dispatch_mysql!(self, delete_web_passkey, id, web_user_id);
+        let conn = self.sqlite().lock().unwrap();
+        let n = conn.execute(
+            "DELETE FROM web_passkeys WHERE id = ?1 AND web_user_id = ?2",
+            params![id, web_user_id],
+        )?;
+        Ok(n > 0)
+    }
+
     pub fn list_web_users(&self) -> Result<Vec<WebUserRow>> {
         dispatch_mysql!(self, list_web_users);
         let conn = self.sqlite().lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role
+            "SELECT web_user_id, username, display_name, password_hash, disabled, active_game_user_id, created_at, updated_at, role, email, canonical_email, email_verified_at
              FROM web_users ORDER BY web_user_id ASC",
         )?;
         let rows = stmt.query_map([], Self::map_web_user_row)?;
@@ -5197,6 +5575,56 @@ mod tests {
 
         assert_eq!(db.get_binding_owner(1002).unwrap(), Some(w1));
         assert_eq!(db.get_binding_owner(1001).unwrap(), Some(w2));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn email_verification_code_lifecycle_and_lockout() {
+        let dir = std::env::temp_dir().join(format!("sod_db_email_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("test.db")).unwrap();
+
+        let w1 = db.create_web_user("u1", "U1", "h1", 100).unwrap();
+        assert!(db.update_web_user_email(w1, "Foo+1@gmail.com", "foo@gmail.com", 200, 200).unwrap());
+        let fetched = db.get_web_user_by_canonical_email("foo@gmail.com").unwrap().unwrap();
+        assert_eq!(fetched.web_user_id, w1);
+        assert_eq!(fetched.email_verified_at, 200);
+
+        db.insert_email_verification_code(
+            "register",
+            "bar@qq.com",
+            "bar@qq.com",
+            "good_hash",
+            "1.2.3.4",
+            1000,
+            2000,
+        )
+        .unwrap();
+        assert_eq!(db.latest_email_code_created_at("bar@qq.com", "register").unwrap(), Some(1000));
+        assert_eq!(db.count_recent_email_codes_by_email("bar@qq.com", 500).unwrap(), 1);
+        assert_eq!(db.count_recent_email_codes_by_ip("1.2.3.4", 500).unwrap(), 1);
+
+        // Wrong attempts increment until max_attempts = 2
+        assert!(!db.verify_and_consume_email_code("register", "bar@qq.com", "bad", 1500, 2).unwrap());
+        assert!(!db.verify_and_consume_email_code("register", "bar@qq.com", "bad", 1500, 2).unwrap());
+        // Now locked out even with right hash
+        assert!(!db.verify_and_consume_email_code("register", "bar@qq.com", "good_hash", 1500, 2).unwrap());
+
+        // Fresh code succeeds and cannot be reused
+        db.insert_email_verification_code(
+            "register",
+            "bar@qq.com",
+            "bar@qq.com",
+            "good_hash_2",
+            "1.2.3.4",
+            3000,
+            4000,
+        )
+        .unwrap();
+        assert!(db.verify_and_consume_email_code("register", "bar@qq.com", "good_hash_2", 3500, 5).unwrap());
+        assert!(!db.verify_and_consume_email_code("register", "bar@qq.com", "good_hash_2", 3500, 5).unwrap());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

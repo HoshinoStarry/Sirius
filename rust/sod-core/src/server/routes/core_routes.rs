@@ -216,6 +216,30 @@ async fn get_environment(
         }
         RealtimeMode::Disabled => String::new(),
     };
+    let static_content_url = if !cfg.public_static_content_url.trim().is_empty() {
+        cfg.public_static_content_url.trim().trim_end_matches('/').to_string()
+    } else {
+        format!("https://assets-e.wds-stellarium.com{port_suffix}/production/static-assets")
+    };
+    let asset_url = if !cfg.public_asset_url.trim().is_empty() {
+        cfg.public_asset_url.trim().trim_end_matches('/').to_string()
+    } else {
+        format!("https://assets-e.wds-stellarium.com{port_suffix}/production")
+    };
+    let cdn_root = if !cfg.public_asset_url.trim().is_empty() {
+        let trimmed = cfg.public_asset_url.trim().trim_end_matches('/');
+        Some(trimmed.strip_suffix("/production").unwrap_or(trimmed).to_string())
+    } else {
+        None
+    };
+    let master_data_url = match &cdn_root {
+        Some(root) => format!("{root}/master-data/production"),
+        None => format!("https://assets-e.wds-stellarium.com{port_suffix}/master-data/production"),
+    };
+    let photo_content_url = match &cdn_root {
+        Some(root) => root.clone(),
+        None => format!("https://assets-e.wds-stellarium.com{port_suffix}"),
+    };
     let env_val = json!({
         "application_version": cfg.server_version,
         "asset_version": cfg.asset_version,
@@ -223,11 +247,11 @@ async fn get_environment(
         "maintenance_api_endpoint": JsonValue::Null,
         "news_api_endpoint": JsonValue::Null,
         "is_maintenance": cfg.maintenance,
-        "master_data_url": format!("https://assets-e.wds-stellarium.com{port_suffix}/master-data/production"),
-        "static_content_url": format!("https://assets-e.wds-stellarium.com{port_suffix}/production/static-assets"),
-        "asset_url": format!("https://assets-e.wds-stellarium.com{port_suffix}/production"),
+        "master_data_url": master_data_url,
+        "static_content_url": static_content_url,
+        "asset_url": asset_url,
         "is_app_review": false,
-        "photo_content_url": format!("https://assets-e.wds-stellarium.com{port_suffix}"),
+        "photo_content_url": photo_content_url,
         "multi_real_time_server_url": rt_url,
         "external_payment_url": format!("https://lb-api.wds-stellarium.com{port_suffix}/web-shop")
     });

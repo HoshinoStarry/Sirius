@@ -6,17 +6,6 @@ import 'app_widgets.dart';
 
 const Color kDefaultMonetSeed = Color(0xFF4F46E5);
 
-const List<({String name, Color color})> kMonetSeedPresets = [
-  (name: 'Indigo', color: Color(0xFF4F46E5)),
-  (name: 'Sakura', color: Color(0xFFE91E63)),
-  (name: 'Crimson', color: Color(0xFFDC2626)),
-  (name: 'Amber', color: Color(0xFFD97706)),
-  (name: 'Emerald', color: Color(0xFF059669)),
-  (name: 'Teal', color: Color(0xFF0D9488)),
-  (name: 'Azure', color: Color(0xFF2563EB)),
-  (name: 'Violet', color: Color(0xFF7C3AED)),
-];
-
 class AppThemeController extends ChangeNotifier {
   static const String seedStorageKey = 'sod_theme_seed';
   static const String variantStorageKey = 'sod_theme_variant';
@@ -41,8 +30,14 @@ class AppThemeController extends ChangeNotifier {
   }
 
   Color get seedColor => _seedColor;
+  double get seedHue => HSLColor.fromColor(_seedColor).hue;
   DynamicSchemeVariant get variant => _variant;
   ThemeMode get themeMode => _themeMode;
+
+  static Color colorFromHue(double hue) {
+    final normalized = ((hue % 360.0) + 360.0) % 360.0;
+    return HSLColor.fromAHSL(1.0, normalized, 0.75, 0.55).toColor();
+  }
 
   String get seedHex {
     final rgb = _seedColor.toARGB32() & 0x00FFFFFF;
@@ -116,6 +111,18 @@ class AppThemeController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setSeedHue(double hue, {bool persist = true}) {
+    final next = colorFromHue(hue);
+    final changed = _seedColor.toARGB32() != next.toARGB32();
+    _seedColor = next;
+    if (persist) {
+      storage.writeWebStorage(seedStorageKey, seedHex);
+    }
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
   void setVariant(DynamicSchemeVariant next) {
     if (_variant == next) return;
     _variant = next;
@@ -161,11 +168,100 @@ class AppThemeScope extends InheritedNotifier<AppThemeController> {
   }
 }
 
+class _HueSliderTrackShape extends SliderTrackShape with BaseSliderTrackShape {
+  final Color borderColor;
+
+  const _HueSliderTrackShape({required this.borderColor});
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset offset, {
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required Animation<double> enableAnimation,
+    required TextDirection textDirection,
+    required Offset thumbCenter,
+    Offset? secondaryOffset,
+    bool isDiscrete = false,
+    bool isEnabled = false,
+  }) {
+    final trackRect = getPreferredRect(
+      parentBox: parentBox,
+      offset: offset,
+      sliderTheme: sliderTheme,
+      isEnabled: isEnabled,
+      isDiscrete: isDiscrete,
+    );
+    final rrect = RRect.fromRectAndRadius(
+      trackRect,
+      Radius.circular(trackRect.height / 2),
+    );
+    final gradient = LinearGradient(
+      colors: [
+        for (var h = 0; h <= 360; h += 30)
+          AppThemeController.colorFromHue(h.toDouble()),
+      ],
+    );
+    final fillPaint = Paint()..shader = gradient.createShader(trackRect);
+    context.canvas.drawRRect(rrect, fillPaint);
+
+    final borderPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = borderColor;
+    context.canvas.drawRRect(rrect, borderPaint);
+  }
+}
+
+class _HueSliderThumbShape extends SliderComponentShape {
+  final Color color;
+
+  const _HueSliderThumbShape({required this.color});
+
+  @override
+  Size getPreferredSize(bool isEnabled, bool isDiscrete) =>
+      const Size.fromRadius(14);
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset center, {
+    required Animation<double> activationAnimation,
+    required Animation<double> enableAnimation,
+    required bool isDiscrete,
+    required TextPainter labelPainter,
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required TextDirection textDirection,
+    required double value,
+    required double textScaleFactor,
+    required Size sizeWithOverflow,
+  }) {
+    final canvas = context.canvas;
+    final shadowPaint = Paint()
+      ..color = Colors.black.withValues(alpha: 0.22)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
+    canvas.drawCircle(center.translate(0, 1.5), 14, shadowPaint);
+
+    final ringPaint = Paint()..color = Colors.white;
+    canvas.drawCircle(center, 14, ringPaint);
+
+    final outerStrokePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = Colors.black.withValues(alpha: 0.14);
+    canvas.drawCircle(center, 14, outerStrokePaint);
+
+    final innerPaint = Paint()..color = color;
+    canvas.drawCircle(center, 10, innerPaint);
+  }
+}
+
 Future<void> showMonetThemeSheet(BuildContext context) async {
   final ctrl = AppThemeScope.maybeOf(context);
   if (ctrl == null) return;
-  final hexCtrl = TextEditingController(text: ctrl.seedHex);
-  String? hexError;
+  double hue = ctrl.seedHue;
 
   await showResponsiveSheet<void>(
     context: context,
@@ -189,78 +285,30 @@ Future<void> showMonetThemeSheet(BuildContext context) async {
                 style: Theme.of(ctx).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 10),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: kMonetSeedPresets.map((preset) {
-                  final selected = ctrl.seedColor.toARGB32() == preset.color.toARGB32();
-                  final fg = ThemeData.estimateBrightnessForColor(preset.color) == Brightness.dark
-                      ? Colors.white
-                      : Colors.black;
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () {
-                      ctrl.setSeedColor(preset.color);
-                      hexCtrl.text = ctrl.seedHex;
-                      setS(() => hexError = null);
-                    },
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOutCubic,
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: preset.color,
-                        shape: BoxShape.circle,
-                        border: selected
-                            ? Border.all(color: cs.onSurface, width: 2.5)
-                            : Border.all(color: cs.outlineVariant.withValues(alpha: 0.4)),
-                      ),
-                      child: selected
-                          ? Icon(Icons.check, size: 20, color: fg)
-                          : null,
-                    ),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: hexCtrl,
-                      decoration: InputDecoration(
-                        labelText: ctx.tr('theme_custom_hex'),
-                        errorText: hexError,
-                      ),
-                      onSubmitted: (val) {
-                        final parsed = AppThemeController.parseHexColor(val);
-                        if (parsed == null) {
-                          setS(() => hexError = '#RRGGBB');
-                        } else {
-                          ctrl.setSeedColor(parsed);
-                          hexCtrl.text = ctrl.seedHex;
-                          setS(() => hexError = null);
-                        }
-                      },
-                    ),
+              SliderTheme(
+                data: SliderTheme.of(ctx).copyWith(
+                  trackHeight: 28,
+                  trackShape: _HueSliderTrackShape(
+                    borderColor: cs.outlineVariant.withValues(alpha: 0.45),
                   ),
-                  const SizedBox(width: 8),
-                  FilledButton.tonal(
-                    onPressed: () {
-                      final parsed = AppThemeController.parseHexColor(hexCtrl.text);
-                      if (parsed == null) {
-                        setS(() => hexError = '#RRGGBB');
-                      } else {
-                        ctrl.setSeedColor(parsed);
-                        hexCtrl.text = ctrl.seedHex;
-                        setS(() => hexError = null);
-                      }
-                    },
-                    child: Text(ctx.tr('common_apply')),
+                  thumbShape: _HueSliderThumbShape(
+                    color: AppThemeController.colorFromHue(hue),
                   ),
-                ],
+                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
+                  overlayColor: ctrl.seedColor.withValues(alpha: 0.16),
+                ),
+                child: Slider(
+                  value: hue.clamp(0.0, 360.0),
+                  min: 0,
+                  max: 360,
+                  onChanged: (v) {
+                    setS(() => hue = v);
+                    ctrl.setSeedHue(v, persist: false);
+                  },
+                  onChangeEnd: (v) {
+                    ctrl.setSeedHue(v, persist: true);
+                  },
+                ),
               ),
               const SizedBox(height: 16),
               Text(
@@ -299,17 +347,24 @@ Future<void> showMonetThemeSheet(BuildContext context) async {
                 style: Theme.of(ctx).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 8),
-              HorizontalFilterBar(
-                children: variants.map((v) {
-                  return ExpressiveFilterChip(
-                    label: v.label,
-                    selected: ctrl.variant == v.variant,
-                    onSelected: () {
-                      ctrl.setVariant(v.variant);
-                      setS(() {});
-                    },
-                  );
-                }).toList(),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<DynamicSchemeVariant>(
+                  showSelectedIcon: false,
+                  segments: variants
+                      .map(
+                        (v) => ButtonSegment(
+                          value: v.variant,
+                          label: Text(v.label, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                      )
+                      .toList(),
+                  selected: {ctrl.variant},
+                  onSelectionChanged: (s) {
+                    ctrl.setVariant(s.first);
+                    setS(() {});
+                  },
+                ),
               ),
               const SizedBox(height: 12),
               Align(
@@ -317,8 +372,7 @@ Future<void> showMonetThemeSheet(BuildContext context) async {
                 child: TextButton.icon(
                   onPressed: () {
                     ctrl.reset();
-                    hexCtrl.text = ctrl.seedHex;
-                    setS(() => hexError = null);
+                    setS(() => hue = ctrl.seedHue);
                   },
                   icon: const Icon(Icons.restart_alt, size: 18),
                   label: Text(ctx.tr('theme_reset')),
@@ -330,7 +384,6 @@ Future<void> showMonetThemeSheet(BuildContext context) async {
       );
     },
   );
-  hexCtrl.dispose();
 }
 
 ThemeData buildAppTheme(
@@ -434,22 +487,29 @@ ThemeData buildAppTheme(
       selectedColor: scheme.secondaryContainer,
     ),
     inputDecorationTheme: InputDecorationTheme(
-      filled: true,
-      fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.72),
+      filled: false,
       isDense: true,
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(16),
-        borderSide: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+        borderSide: BorderSide(color: scheme.outlineVariant),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(16),
-        borderSide: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+        borderSide: BorderSide(color: scheme.outlineVariant),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(16),
-        borderSide: BorderSide(color: scheme.primary, width: 1.5),
+        borderSide: BorderSide(color: scheme.primary, width: 1.8),
       ),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbIcon: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) {
+          return const Icon(Icons.check, size: 15);
+        }
+        return null;
+      }),
     ),
     expansionTileTheme: const ExpansionTileThemeData(
       shape: Border(),
@@ -506,9 +566,19 @@ ThemeData buildAppTheme(
     ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
+      width: 340,
+      insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+      elevation: 3,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(16),
       ),
+      backgroundColor: scheme.inverseSurface,
+      contentTextStyle: TextStyle(
+        color: scheme.onInverseSurface,
+        fontSize: 13.5,
+        fontWeight: FontWeight.w500,
+      ),
+      actionTextColor: scheme.inversePrimary,
     ),
     appBarTheme: AppBarTheme(
       backgroundColor: scheme.surface,

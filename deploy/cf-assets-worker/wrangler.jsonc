@@ -11,7 +11,7 @@
   },
   "routes": [
     {
-      "pattern": "sod-assets.hoshino.games",
+      "pattern": "assets.sirius.hoshino.games",
       "custom_domain": true
     }
   ],

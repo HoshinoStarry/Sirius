@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../l10n/app_l10n.dart';
 import '../services/clipboard_helper.dart';
+import '../services/passkey_helper.dart';
 import '../services/player_api.dart';
 import '../ui/app_widgets.dart';
 import '../widgets/game_asset_image.dart';
+import '../widgets/turnstile_widget.dart';
 import 'portal_account_settings_page.dart';
 import 'portal_box_screen.dart';
 import 'portal_friends_screen.dart';
@@ -24,17 +27,73 @@ Future<bool> showPortalAuthModal(BuildContext context, PlayerApi api) async {
   final okMsgLogin = context.tr('portal_auth_ok_login');
   final okMsgReg = context.tr('portal_auth_ok_reg');
   var didRegister = false;
-  final ok = await showResponsiveSheet<bool>(
-    context: context,
-    title: context.tr('portal_login_register'),
-    builder: (ctx) => _PortalAuthModalBody(
-      api: api,
-      onSuccess: (isReg) {
-        didRegister = isReg;
-        Navigator.of(ctx).pop(true);
+  final isWide = MediaQuery.sizeOf(context).width >= kMobileBreakpoint;
+  final theme = Theme.of(context);
+  final sheetBg = theme.colorScheme.surfaceContainerLow;
+
+  final bool? ok;
+  if (isWide) {
+    ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final cs = Theme.of(ctx).colorScheme;
+        final screenSize = MediaQuery.sizeOf(ctx);
+        return Dialog(
+          backgroundColor: cs.surfaceContainerHigh,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(28),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 420,
+              maxHeight: screenSize.height * 0.90,
+            ),
+            child: _PortalAuthModalBody(
+              api: api,
+              onClose: () => Navigator.of(ctx).pop(),
+              onSuccess: (isReg) {
+                didRegister = isReg;
+                Navigator.of(ctx).pop(true);
+              },
+            ),
+          ),
+        );
       },
-    ),
-  );
+    );
+  } else {
+    ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      backgroundColor: sheetBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.92,
+          ),
+          child: _PortalAuthModalBody(
+            api: api,
+            onClose: () => Navigator.of(ctx).pop(),
+            onSuccess: (isReg) {
+              didRegister = isReg;
+              Navigator.of(ctx).pop(true);
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
   if (ok == true) {
     messenger?.showSnackBar(
       SnackBar(content: Text(didRegister ? okMsgReg : okMsgLogin)),
@@ -44,12 +103,16 @@ Future<bool> showPortalAuthModal(BuildContext context, PlayerApi api) async {
   return false;
 }
 
+enum _PortalAuthMode { login, emailLogin, register, resetPassword }
+
 class _PortalAuthModalBody extends StatefulWidget {
   final PlayerApi api;
+  final VoidCallback onClose;
   final void Function(bool isRegister) onSuccess;
 
   const _PortalAuthModalBody({
     required this.api,
+    required this.onClose,
     required this.onSuccess,
   });
 
@@ -58,29 +121,208 @@ class _PortalAuthModalBody extends StatefulWidget {
 }
 
 class _PortalAuthModalBodyState extends State<_PortalAuthModalBody> {
-  bool _isRegister = false;
+  _PortalAuthMode _mode = _PortalAuthMode.login;
   bool _busy = false;
+  bool _sendingCode = false;
+  bool _obscurePass = true;
   String? _errorMsg;
+  String? _infoMsg;
+  int _cooldown = 0;
+  Timer? _cooldownTimer;
+  String _turnstileToken = '';
+  int _tsEpoch = 0;
+  final _tsCtrl = TurnstileController();
+
   final _userCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   final _displayCtrl = TextEditingController();
+  final _emailCtrl = TextEditingController();
+  final _emailCodeCtrl = TextEditingController();
 
   @override
   void dispose() {
+    _cooldownTimer?.cancel();
     _userCtrl.dispose();
     _passCtrl.dispose();
     _displayCtrl.dispose();
+    _emailCtrl.dispose();
+    _emailCodeCtrl.dispose();
     super.dispose();
   }
 
+  void _startCooldown(int seconds) {
+    _cooldownTimer?.cancel();
+    setState(() => _cooldown = seconds > 0 ? seconds : 60);
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_cooldown <= 1) {
+        t.cancel();
+        setState(() => _cooldown = 0);
+      } else {
+        setState(() => _cooldown--);
+      }
+    });
+  }
+
+  void _resetTurnstile() {
+    _turnstileToken = '';
+    _tsEpoch++;
+    _tsCtrl.reset();
+  }
+
+  void _switchMode(_PortalAuthMode next) {
+    if (_mode == next) return;
+    setState(() {
+      _mode = next;
+      _errorMsg = null;
+      _infoMsg = null;
+      _resetTurnstile();
+    });
+  }
+
+  Future<void> _sendCode() async {
+    final email = _emailCtrl.text.trim();
+    if (!email.contains('@') || !email.contains('.')) {
+      setState(() => _errorMsg = context.tr('portal_enter_email'));
+      return;
+    }
+    if (widget.api.turnstileEnabled && _turnstileToken.isEmpty) {
+      setState(() => _errorMsg = context.tr('portal_turnstile_required'));
+      return;
+    }
+    setState(() {
+      _sendingCode = true;
+      _errorMsg = null;
+      _infoMsg = null;
+    });
+    final purpose = _mode == _PortalAuthMode.resetPassword
+        ? 'reset_password'
+        : (_mode == _PortalAuthMode.emailLogin ? 'login' : 'register');
+    final res = await widget.api.sendEmailCode(
+      email: email,
+      purpose: purpose,
+      turnstileToken: widget.api.turnstileEnabled ? _turnstileToken : null,
+    );
+    if (!mounted) return;
+    setState(() {
+      _sendingCode = false;
+      _resetTurnstile();
+    });
+    if (res['ok'] == true) {
+      final cd = (res['cooldown_seconds'] as num?)?.toInt() ?? widget.api.emailResendCooldown;
+      _startCooldown(cd);
+      setState(() {
+        _infoMsg = context.trFmt('portal_code_sent', {'email': email});
+      });
+    } else {
+      setState(() {
+        _errorMsg = (res['error'] ?? context.tr('portal_auth_fail')).toString();
+      });
+    }
+  }
+
   Future<void> _submit() async {
+    if (_mode == _PortalAuthMode.emailLogin) {
+      final email = _emailCtrl.text.trim();
+      final code = _emailCodeCtrl.text.trim();
+      if (!email.contains('@') || !email.contains('.')) {
+        setState(() => _errorMsg = context.tr('portal_enter_email'));
+        return;
+      }
+      if (code.isEmpty) {
+        setState(() => _errorMsg = context.tr('portal_enter_email_code'));
+        return;
+      }
+      setState(() {
+        _busy = true;
+        _errorMsg = null;
+        _infoMsg = null;
+      });
+      final res = await widget.api.loginByEmail(email: email, emailCode: code);
+      if (!mounted) return;
+      setState(() => _busy = false);
+      if (res['ok'] == true) {
+        _emailCodeCtrl.clear();
+        widget.onSuccess(false);
+      } else {
+        setState(() {
+          _errorMsg = (res['error'] ?? context.tr('portal_auth_fail')).toString();
+        });
+      }
+      return;
+    }
+
+    if (_mode == _PortalAuthMode.resetPassword) {
+      final email = _emailCtrl.text.trim();
+      final code = _emailCodeCtrl.text.trim();
+      final newPw = _passCtrl.text;
+      if (!email.contains('@') || !email.contains('.')) {
+        setState(() => _errorMsg = context.tr('portal_enter_email'));
+        return;
+      }
+      if (code.isEmpty) {
+        setState(() => _errorMsg = context.tr('portal_enter_email_code'));
+        return;
+      }
+      if (newPw.length < 4) {
+        setState(() => _errorMsg = context.tr('portal_enter_user_pass'));
+        return;
+      }
+      setState(() {
+        _busy = true;
+        _errorMsg = null;
+        _infoMsg = null;
+      });
+      final res = await widget.api.resetPasswordByEmail(
+        email: email,
+        emailCode: code,
+        newPassword: newPw,
+      );
+      if (!mounted) return;
+      setState(() => _busy = false);
+      if (res['ok'] == true) {
+        _passCtrl.clear();
+        _emailCodeCtrl.clear();
+        setState(() {
+          _mode = _PortalAuthMode.login;
+          _infoMsg = context.tr('portal_reset_pw_ok');
+          _resetTurnstile();
+        });
+      } else {
+        setState(() {
+          _errorMsg = (res['error'] ?? context.tr('portal_auth_fail')).toString();
+        });
+      }
+      return;
+    }
+
+    final isReg = _mode == _PortalAuthMode.register;
     final u = _userCtrl.text.trim();
     final p = _passCtrl.text;
     if (u.isEmpty || p.isEmpty) {
       setState(() => _errorMsg = context.tr('portal_enter_user_pass'));
       return;
     }
-    if (_isRegister) {
+    if (isReg && widget.api.emailRequireOnRegister) {
+      final email = _emailCtrl.text.trim();
+      final code = _emailCodeCtrl.text.trim();
+      if (!email.contains('@') || !email.contains('.')) {
+        setState(() => _errorMsg = context.tr('portal_enter_email'));
+        return;
+      }
+      if (code.isEmpty) {
+        setState(() => _errorMsg = context.tr('portal_enter_email_code'));
+        return;
+      }
+    }
+    if (widget.api.turnstileEnabled && _turnstileToken.isEmpty) {
+      setState(() => _errorMsg = context.tr('portal_turnstile_required'));
+      return;
+    }
+    if (isReg) {
       final blocked = await widget.api.validateSensitiveInputs([
         u,
         _displayCtrl.text.trim(),
@@ -94,19 +336,30 @@ class _PortalAuthModalBodyState extends State<_PortalAuthModalBody> {
     setState(() {
       _busy = true;
       _errorMsg = null;
+      _infoMsg = null;
     });
-    final res = _isRegister
+    final res = isReg
         ? await widget.api.register(
             username: u,
             password: p,
             displayName: _displayCtrl.text.trim(),
+            email: widget.api.emailRequireOnRegister ? _emailCtrl.text.trim() : null,
+            emailCode: widget.api.emailRequireOnRegister ? _emailCodeCtrl.text.trim() : null,
+            turnstileToken: widget.api.turnstileEnabled ? _turnstileToken : null,
           )
-        : await widget.api.login(username: u, password: p);
+        : await widget.api.login(
+            username: u,
+            password: p,
+            turnstileToken: widget.api.turnstileEnabled ? _turnstileToken : null,
+          );
     if (!mounted) return;
-    setState(() => _busy = false);
+    setState(() {
+      _busy = false;
+      _resetTurnstile();
+    });
     if (res['ok'] == true) {
       _passCtrl.clear();
-      widget.onSuccess(_isRegister);
+      widget.onSuccess(isReg);
     } else {
       setState(() {
         _errorMsg = (res['error'] ?? context.tr('portal_auth_fail')).toString();
@@ -114,66 +367,454 @@ class _PortalAuthModalBodyState extends State<_PortalAuthModalBody> {
     }
   }
 
+  Future<void> _submitPasskey() async {
+    setState(() {
+      _busy = true;
+      _errorMsg = null;
+      _infoMsg = null;
+    });
+    final hint = _userCtrl.text.trim();
+    final res = await widget.api.passkeyLogin(
+      username: hint.isNotEmpty ? hint : null,
+    );
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (res['ok'] == true) {
+      _passCtrl.clear();
+      widget.onSuccess(false);
+    } else {
+      setState(() {
+        _errorMsg = (res['error'] ?? context.tr('portal_auth_fail')).toString();
+      });
+    }
+  }
+
+  String _resolveLogoUrl() {
+    final raw = (widget.api.portalConfig['site_logo_url'] ?? '').toString().trim();
+    if (raw.isEmpty) return '';
+    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+    if (raw.startsWith('/')) return '${widget.api.baseUrl}$raw';
+    return '${widget.api.baseUrl}/$raw';
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
     final allowReg = widget.api.portalConfig['allow_web_registration'] != false;
+    final emailEnabled = widget.api.emailVerificationEnabled;
+    final requireEmailReg = widget.api.emailRequireOnRegister;
+    final turnstileOn = widget.api.turnstileEnabled;
+    final isReg = _mode == _PortalAuthMode.register;
+    final isReset = _mode == _PortalAuthMode.resetPassword;
+    final isEmailLogin = _mode == _PortalAuthMode.emailLogin;
+    final tsAction = (isReset || isEmailLogin || (isReg && requireEmailReg && _cooldown == 0))
+        ? 'send_email_code'
+        : (isReg ? 'register' : 'login');
+
+    final headerTitle = isReset
+        ? context.tr('portal_reset_pw_btn')
+        : (isEmailLogin
+            ? context.tr('portal_login_email_mode')
+            : (isReg ? context.tr('portal_register_btn') : context.tr('portal_login_btn')));
+    final logoUrl = _resolveLogoUrl();
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (allowReg) ...[
-          SegmentedButton<bool>(
-            showSelectedIcon: false,
-            segments: [
-              ButtonSegment(value: false, label: Text(context.tr('portal_login_btn'))),
-              ButtonSegment(value: true, label: Text(context.tr('portal_register_btn'))),
-            ],
-            selected: {_isRegister},
-            onSelectionChanged: (s) => setState(() {
-              _isRegister = s.first;
-              _errorMsg = null;
-            }),
-          ),
-          const SizedBox(height: 14),
-        ],
-        TextField(
-          controller: _userCtrl,
-          autofocus: true,
-          textInputAction: TextInputAction.next,
-          decoration: InputDecoration(labelText: context.tr('portal_web_username')),
-        ),
-        const SizedBox(height: 10),
-        if (_isRegister) ...[
-          TextField(
-            controller: _displayCtrl,
-            textInputAction: TextInputAction.next,
-            decoration: InputDecoration(labelText: context.tr('portal_display_name')),
-          ),
-          const SizedBox(height: 10),
-        ],
-        TextField(
-          controller: _passCtrl,
-          obscureText: true,
-          decoration: InputDecoration(labelText: context.tr('portal_password')),
-          onSubmitted: (_) => _busy ? null : _submit(),
-        ),
-        if (_errorMsg != null) ...[
-          const SizedBox(height: 10),
-          Text(
-            _errorMsg!,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: cs.error,
-                  fontWeight: FontWeight.w600,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 20, 14, 12),
+          child: Row(
+            children: [
+              if (logoUrl.isNotEmpty) ...[
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerLowest,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Image.network(
+                    logoUrl,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                  ),
                 ),
+                const SizedBox(width: 12),
+              ],
+              Expanded(
+                child: Text(
+                  headerTitle,
+                  style: tt.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.4,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: widget.onClose,
+                icon: const Icon(Icons.close),
+              ),
+            ],
           ),
-        ],
-        const SizedBox(height: 16),
-        FilledButton(
-          onPressed: _busy ? null : _submit,
-          child: Text(_busy
-              ? context.tr('common_processing')
-              : (_isRegister ? context.tr('portal_register_submit') : context.tr('portal_login_btn'))),
+        ),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(24, 4, 24, 24),
+            child: AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (allowReg && !isReset) ...[
+                    _M3eConnectedToggle(
+                      leftLabel: context.tr('portal_login_btn'),
+                      leftIcon: Icons.login,
+                      rightLabel: context.tr('portal_register_btn'),
+                      rightIcon: Icons.person_add_outlined,
+                      rightSelected: isReg,
+                      onSelectLeft: () => _switchMode(_PortalAuthMode.login),
+                      onSelectRight: () => _switchMode(_PortalAuthMode.register),
+                    ),
+                    const SizedBox(height: 16),
+                  ],
+                  if (!isReset && !isEmailLogin) ...[
+                    TextField(
+                      controller: _userCtrl,
+                      autofocus: true,
+                      textInputAction: TextInputAction.next,
+                      decoration: InputDecoration(
+                        labelText: (!isReg && emailEnabled)
+                            ? context.tr('portal_username_or_email')
+                            : context.tr('portal_web_username'),
+                        prefixIcon: const Icon(Icons.person_outline, size: 20),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  if (isReg) ...[
+                    TextField(
+                      controller: _displayCtrl,
+                      textInputAction: TextInputAction.next,
+                      decoration: InputDecoration(
+                        labelText: context.tr('portal_display_name'),
+                        prefixIcon: const Icon(Icons.badge_outlined, size: 20),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  if (isReset || isEmailLogin || (isReg && requireEmailReg)) ...[
+                    TextField(
+                      controller: _emailCtrl,
+                      keyboardType: TextInputType.emailAddress,
+                      textInputAction: TextInputAction.next,
+                      decoration: InputDecoration(
+                        labelText: context.tr('portal_email'),
+                        prefixIcon: const Icon(Icons.mail_outline, size: 20),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _emailCodeCtrl,
+                            keyboardType: TextInputType.number,
+                            textInputAction: isEmailLogin ? TextInputAction.done : TextInputAction.next,
+                            onSubmitted: isEmailLogin ? (_) => _busy ? null : _submit() : null,
+                            decoration: InputDecoration(
+                              labelText: context.tr('portal_email_code'),
+                              prefixIcon: const Icon(Icons.key_outlined, size: 20),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          height: 48,
+                          child: FilledButton.tonal(
+                            onPressed: (_sendingCode || _cooldown > 0) ? null : _sendCode,
+                            child: _sendingCode
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : Text(
+                                    _cooldown > 0
+                                        ? context.trFmt('portal_resend_wait', {'s': _cooldown})
+                                        : context.tr('portal_send_code'),
+                                  ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  if (!isEmailLogin) ...[
+                    TextField(
+                      controller: _passCtrl,
+                      obscureText: _obscurePass,
+                      decoration: InputDecoration(
+                        labelText: isReset ? context.tr('portal_new_pw') : context.tr('portal_password'),
+                        prefixIcon: const Icon(Icons.lock_outline, size: 20),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            _obscurePass ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                            size: 20,
+                          ),
+                          onPressed: () => setState(() => _obscurePass = !_obscurePass),
+                        ),
+                      ),
+                      onSubmitted: (_) => _busy ? null : _submit(),
+                    ),
+                  ],
+                  if (turnstileOn) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                      child: TurnstileWidget(
+                        key: ValueKey('ts-${_mode.name}-$tsAction-$_tsEpoch'),
+                        siteKey: widget.api.turnstileSiteKey,
+                        action: tsAction,
+                        controller: _tsCtrl,
+                        onToken: (tok) => setState(() => _turnstileToken = tok),
+                        onExpired: () => setState(() => _turnstileToken = ''),
+                      ),
+                    ),
+                  ],
+                  if (_infoMsg != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: cs.primaryContainer,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.check_circle_outline, size: 18, color: cs.onPrimaryContainer),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _infoMsg!,
+                              style: tt.bodySmall?.copyWith(
+                                color: cs.onPrimaryContainer,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (_errorMsg != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: cs.errorContainer,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.error_outline, size: 18, color: cs.onErrorContainer),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _errorMsg!,
+                              style: tt.bodySmall?.copyWith(
+                                color: cs.onErrorContainer,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 18),
+                  FilledButton(
+                    onPressed: _busy ? null : _submit,
+                    style: const ButtonStyle(
+                      minimumSize: WidgetStatePropertyAll(Size.fromHeight(50)),
+                    ),
+                    child: _busy
+                        ? Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: cs.onPrimary,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Text(context.tr('common_processing')),
+                            ],
+                          )
+                        : Text(isReset
+                            ? context.tr('portal_reset_pw_btn')
+                            : (isReg
+                                ? context.tr('portal_register_submit')
+                                : context.tr('portal_login_btn'))),
+                  ),
+                  if (!isReg && !isReset && PasskeyHelper.isSupported) ...[
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : _submitPasskey,
+                      style: const ButtonStyle(
+                        minimumSize: WidgetStatePropertyAll(Size.fromHeight(48)),
+                      ),
+                      icon: const Icon(Icons.fingerprint, size: 20),
+                      label: Text(context.tr('portal_passkey_login')),
+                    ),
+                  ],
+                  if (emailEnabled && !isReg) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        TextButton.icon(
+                          onPressed: () => _switchMode(
+                            (isEmailLogin || isReset)
+                                ? _PortalAuthMode.login
+                                : _PortalAuthMode.emailLogin,
+                          ),
+                          icon: Icon(
+                            (isEmailLogin || isReset)
+                                ? Icons.password
+                                : Icons.mark_email_read_outlined,
+                            size: 16,
+                          ),
+                          label: Text(
+                            (isEmailLogin || isReset)
+                                ? context.tr('portal_login_pw_mode')
+                                : context.tr('portal_login_email_mode'),
+                          ),
+                        ),
+                        if (!isReset)
+                          TextButton.icon(
+                            onPressed: () => _switchMode(_PortalAuthMode.resetPassword),
+                            icon: const Icon(Icons.lock_reset, size: 16),
+                            label: Text(context.tr('portal_forgot_pw')),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _M3eConnectedToggle extends StatelessWidget {
+  final String leftLabel;
+  final IconData leftIcon;
+  final String rightLabel;
+  final IconData rightIcon;
+  final bool rightSelected;
+  final VoidCallback onSelectLeft;
+  final VoidCallback onSelectRight;
+
+  const _M3eConnectedToggle({
+    required this.leftLabel,
+    required this.leftIcon,
+    required this.rightLabel,
+    required this.rightIcon,
+    required this.rightSelected,
+    required this.onSelectLeft,
+    required this.onSelectRight,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+
+    Widget buildSegment({
+      required String label,
+      required IconData icon,
+      required bool selected,
+      required bool isLeft,
+      required VoidCallback onTap,
+    }) {
+      final radius = selected
+          ? BorderRadius.circular(24)
+          : BorderRadius.horizontal(
+              left: Radius.circular(isLeft ? 24 : 8),
+              right: Radius.circular(isLeft ? 8 : 24),
+            );
+      final bg = selected ? cs.secondaryContainer : cs.surfaceContainerLow;
+      final fg = selected ? cs.onSecondaryContainer : cs.onSurfaceVariant;
+
+      return Expanded(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: radius,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: radius,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 12),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(icon, size: 17, color: fg),
+                    const SizedBox(width: 6),
+                    Text(
+                      label,
+                      style: tt.labelLarge?.copyWith(
+                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                        color: fg,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        buildSegment(
+          label: leftLabel,
+          icon: leftIcon,
+          selected: !rightSelected,
+          isLeft: true,
+          onTap: onSelectLeft,
+        ),
+        const SizedBox(width: 3),
+        buildSegment(
+          label: rightLabel,
+          icon: rightIcon,
+          selected: rightSelected,
+          isLeft: false,
+          onTap: onSelectRight,
         ),
       ],
     );

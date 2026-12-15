@@ -4,6 +4,10 @@ use crate::server::content_admin::{
     decode_chart_cover_image, process_chart_audio_conversion, write_chart_cover_image,
     ChartDifficultyInput,
 };
+use crate::server::helpers::email_auth::{
+    generate_6digit_code, hash_email_code, normalize_and_validate_email, send_verification_email,
+    verify_turnstile_token,
+};
 use crate::server::helpers::auth::{
     current_web_user_id, ensure_takeover_totp_secret, generate_takeover_totp_at,
     has_effective_static_takeover_password, list_user_devices, make_web_jwt, register_account,
@@ -16,7 +20,12 @@ use crate::server::helpers::game_ops::{
     ensure_music_bookmarked, grant_things, is_event_active, now_micros,
     remove_music_bookmark_bit1, send_inbox_mail, unlock_all_music_for_user,
 };
+use crate::server::helpers::passkey::{
+    consume_challenge, create_challenge, resolve_rp_and_origin,
+    verify_authentication_response, verify_registration_response,
+};
 use crate::server::helpers::password::{hash_password, verify_password};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use crate::server::helpers::sensitive_words::check_sensitive_text;
 use crate::server::helpers::user_hash::{hash_id, unhash_id};
 use crate::server::ops_admin::collect_circles_from_db;
@@ -80,7 +89,12 @@ pub fn router(state: AppState) -> Router {
             "/_player/auth/register",
             post(auth_register).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
+        .route("/_player/auth/send-email-code", post(auth_send_email_code))
+        .route("/_player/auth/reset-password", post(auth_reset_password))
         .route("/_player/auth/login", post(auth_login))
+        .route("/_player/auth/login-email", post(auth_login_email))
+        .route("/_player/auth/passkey/login/start", post(auth_passkey_login_start))
+        .route("/_player/auth/passkey/login/finish", post(auth_passkey_login_finish))
         .route(
             "/_player/auth/login-with-takeover",
             post(auth_login_with_takeover),
@@ -90,6 +104,11 @@ pub fn router(state: AppState) -> Router {
     let protected_routes = Router::new()
         .route("/_player/auth/me", get(auth_me))
         .route("/_player/auth/password", post(auth_change_password))
+        .route("/_player/auth/email/bind", post(auth_bind_email))
+        .route("/_player/auth/passkey/list", get(auth_passkey_list))
+        .route("/_player/auth/passkey/register/start", post(auth_passkey_register_start))
+        .route("/_player/auth/passkey/register/finish", post(auth_passkey_register_finish))
+        .route("/_player/auth/passkey/:id", delete(auth_passkey_delete))
         .route("/_player/bindings", get(list_bindings))
         .route("/_player/bindings/link", post(link_binding))
         .route(
@@ -375,6 +394,8 @@ fn web_user_json(st: &AppState, web_user: &WebUserRow) -> JsonValue {
         "disabled": web_user.disabled,
         "active_game_user_id": web_user.active_game_user_id,
         "role": web_user.role,
+        "email": web_user.email,
+        "email_verified": web_user.email_verified_at > 0,
         "created_at": web_user.created_at,
         "updated_at": web_user.updated_at,
         "bindings": bindings,
@@ -449,6 +470,17 @@ async fn public_info(State(st): State<AppState>) -> Json<JsonValue> {
         "https_port": if cfg.lan_enabled { cfg.lan_https_port } else { cfg.https_port },
         "realtime_port": if cfg.lan_enabled { cfg.lan_realtime_port } else { cfg.realtime_port },
         "lan_ip": lan_ip,
+        "email_verification": {
+            "enabled": cfg.email_verification.enabled,
+            "require_on_register": cfg.email_verification.require_on_register,
+            "allowed_domains": cfg.email_verification.allowed_domains,
+            "resend_cooldown_seconds": cfg.email_verification.resend_cooldown_seconds,
+            "code_ttl_seconds": cfg.email_verification.code_ttl_seconds,
+        },
+        "turnstile": {
+            "enabled": cfg.turnstile.enabled,
+            "site_key": cfg.turnstile.site_key,
+        },
     }))
 }
 
@@ -1487,12 +1519,335 @@ fn read_game_account_name_and_rank(st: &AppState, game_user_id: i64) -> (String,
     (name, rank)
 }
 
+fn extract_client_ip(headers: &HeaderMap) -> String {
+    if let Some(cf_ip) = headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()) {
+        let t = cf_ip.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+            return first.to_string();
+        }
+    }
+    if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+        let t = xri.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    String::new()
+}
+
+#[derive(Deserialize)]
+struct SendEmailCodeReq {
+    email: String,
+    #[serde(default = "default_register_purpose")]
+    purpose: String,
+    #[serde(default)]
+    turnstile_token: Option<String>,
+}
+
+fn default_register_purpose() -> String {
+    "register".to_string()
+}
+
+async fn auth_send_email_code(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<SendEmailCodeReq>,
+) -> Response {
+    let cfg = st.config.read().await.clone();
+    if !cfg.email_verification.enabled {
+        return err_resp(StatusCode::BAD_REQUEST, "email verification is not enabled");
+    }
+    let purpose = req.purpose.trim().to_ascii_lowercase();
+    if !matches!(
+        purpose.as_str(),
+        "register" | "login" | "reset_password" | "bind_email"
+    ) {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid verification purpose");
+    }
+
+    let client_ip = extract_client_ip(&headers);
+    if cfg.turnstile.enabled {
+        let tok = req.turnstile_token.as_deref().unwrap_or("");
+        if let Err(msg) = verify_turnstile_token(
+            &cfg.turnstile,
+            tok,
+            Some("send_email_code"),
+            if client_ip.is_empty() { None } else { Some(&client_ip) },
+        )
+        .await
+        {
+            return err_resp(StatusCode::FORBIDDEN, msg);
+        }
+    }
+
+    let (norm_email, canon_email) =
+        match normalize_and_validate_email(&req.email, &cfg.email_verification.allowed_domains) {
+            Ok(v) => v,
+            Err(msg) => return err_resp(StatusCode::BAD_REQUEST, msg),
+        };
+
+    match purpose.as_str() {
+        "register" | "bind_email" => {
+            if st
+                .db
+                .get_web_user_by_canonical_email(&canon_email)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return err_resp(StatusCode::CONFLICT, "this email address is already registered");
+            }
+        }
+        "reset_password" | "login" => {
+            let Some(user) = st
+                .db
+                .get_web_user_by_canonical_email(&canon_email)
+                .ok()
+                .flatten()
+            else {
+                return err_resp(StatusCode::NOT_FOUND, "no account is bound to this email");
+            };
+            if purpose == "login" && user.disabled {
+                return err_resp(StatusCode::FORBIDDEN, "web account has been disabled");
+            }
+        }
+        _ => {}
+    }
+
+    let now_us = now_micros();
+    let cooldown_us = cfg.email_verification.resend_cooldown_seconds.max(10) * 1_000_000;
+    if let Ok(Some(last_us)) = st.db.latest_email_code_created_at(&canon_email, &purpose) {
+        if now_us - last_us < cooldown_us {
+            let wait_s = ((cooldown_us - (now_us - last_us)) + 999_999) / 1_000_000;
+            return err_resp(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("please wait {wait_s}s before requesting another verification code"),
+            );
+        }
+    }
+
+    let hour_ago_us = now_us - 3600 * 1_000_000;
+    let email_cnt = st
+        .db
+        .count_recent_email_codes_by_email(&canon_email, hour_ago_us)
+        .unwrap_or(0);
+    if email_cnt >= cfg.email_verification.max_per_email_per_hour.max(1) {
+        return err_resp(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many verification codes sent to this email; try again later",
+        );
+    }
+    if !client_ip.is_empty() {
+        let ip_cnt = st
+            .db
+            .count_recent_email_codes_by_ip(&client_ip, hour_ago_us)
+            .unwrap_or(0);
+        if ip_cnt >= cfg.email_verification.max_per_ip_per_hour.max(1) {
+            return err_resp(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many verification code requests from this IP; try again later",
+            );
+        }
+    }
+
+    let code = generate_6digit_code();
+    let code_hash = hash_email_code(&cfg.jwt_secret, &purpose, &canon_email, &code);
+    let expires_us = now_us + cfg.email_verification.code_ttl_seconds.max(60) * 1_000_000;
+    if let Err(e) = st.db.insert_email_verification_code(
+        &purpose,
+        &norm_email,
+        &canon_email,
+        &code_hash,
+        &client_ip,
+        now_us,
+        expires_us,
+    ) {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+
+    if let Err(e) = send_verification_email(
+        &cfg.email_verification,
+        &norm_email,
+        &purpose,
+        &code,
+        &cfg.player_portal.site_title,
+    )
+    .await
+    {
+        st.logs
+            .error("portal", format!("发送验证码邮件失败 ({norm_email}): {e}"));
+        return err_resp(
+            StatusCode::BAD_GATEWAY,
+            format!("failed to send verification email: {e}"),
+        );
+    }
+
+    st.logs.info(
+        "portal",
+        format!("已发送邮箱验证码 purpose={purpose} to={norm_email}"),
+    );
+    Json(json!({
+        "ok": true,
+        "cooldown_seconds": cfg.email_verification.resend_cooldown_seconds,
+        "ttl_seconds": cfg.email_verification.code_ttl_seconds,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct ResetPasswordReq {
+    email: String,
+    email_code: String,
+    new_password: String,
+}
+
+async fn auth_reset_password(
+    State(st): State<AppState>,
+    Json(req): Json<ResetPasswordReq>,
+) -> Response {
+    let cfg = st.config.read().await.clone();
+    if !cfg.email_verification.enabled {
+        return err_resp(StatusCode::BAD_REQUEST, "email verification is not enabled");
+    }
+    if req.new_password.len() < 4 {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "new password must be at least 4 characters",
+        );
+    }
+    let (_, canon_email) =
+        match normalize_and_validate_email(&req.email, &cfg.email_verification.allowed_domains) {
+            Ok(v) => v,
+            Err(msg) => return err_resp(StatusCode::BAD_REQUEST, msg),
+        };
+    let Some(user) = st
+        .db
+        .get_web_user_by_canonical_email(&canon_email)
+        .ok()
+        .flatten()
+    else {
+        return err_resp(StatusCode::NOT_FOUND, "no account is bound to this email");
+    };
+    if user.disabled {
+        return err_resp(StatusCode::FORBIDDEN, "web account has been disabled");
+    }
+    let code_hash = hash_email_code(&cfg.jwt_secret, "reset_password", &canon_email, &req.email_code);
+    match st.db.verify_and_consume_email_code(
+        "reset_password",
+        &canon_email,
+        &code_hash,
+        now_micros(),
+        cfg.email_verification.max_verify_attempts.max(1),
+    ) {
+        Ok(true) => {}
+        Ok(false) => {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "invalid or expired email verification code",
+            )
+        }
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+    let hashed = match hash_password(&req.new_password) {
+        Ok(h) => h,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    if let Err(e) = st
+        .db
+        .update_web_user_password(user.web_user_id, &hashed, now_micros())
+    {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    st.logs.info(
+        "portal",
+        format!("玩家通过邮箱重置密码: @{} (wid={})", user.username, user.web_user_id),
+    );
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct BindEmailReq {
+    email: String,
+    email_code: String,
+}
+
+async fn auth_bind_email(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<BindEmailReq>,
+) -> Response {
+    let user = match require_web_user(&st, &headers).await {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let cfg = st.config.read().await.clone();
+    if !cfg.email_verification.enabled {
+        return err_resp(StatusCode::BAD_REQUEST, "email verification is not enabled");
+    }
+    let (norm_email, canon_email) =
+        match normalize_and_validate_email(&req.email, &cfg.email_verification.allowed_domains) {
+            Ok(v) => v,
+            Err(msg) => return err_resp(StatusCode::BAD_REQUEST, msg),
+        };
+    if let Ok(Some(existing)) = st.db.get_web_user_by_canonical_email(&canon_email) {
+        if existing.web_user_id != user.web_user_id {
+            return err_resp(StatusCode::CONFLICT, "this email address is already bound");
+        }
+    }
+    let code_hash = hash_email_code(&cfg.jwt_secret, "bind_email", &canon_email, &req.email_code);
+    match st.db.verify_and_consume_email_code(
+        "bind_email",
+        &canon_email,
+        &code_hash,
+        now_micros(),
+        cfg.email_verification.max_verify_attempts.max(1),
+    ) {
+        Ok(true) => {}
+        Ok(false) => {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "invalid or expired email verification code",
+            )
+        }
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+    let now_us = now_micros();
+    if let Err(e) = st
+        .db
+        .update_web_user_email(user.web_user_id, &norm_email, &canon_email, now_us, now_us)
+    {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    let updated = st
+        .db
+        .get_web_user_by_id(user.web_user_id)
+        .ok()
+        .flatten()
+        .unwrap_or(user);
+    Json(json!({
+        "ok": true,
+        "web_user": web_user_json(&st, &updated),
+    }))
+    .into_response()
+}
+
 #[derive(Deserialize)]
 struct RegisterWebReq {
     username: String,
     password: String,
     #[serde(default)]
     display_name: String,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    email_code: Option<String>,
+    #[serde(default)]
+    turnstile_token: Option<String>,
     #[serde(default)]
     linkage_code: Option<String>,
     #[serde(default, alias = "takeover_pw")]
@@ -1503,11 +1858,26 @@ struct RegisterWebReq {
 
 async fn auth_register(
     State(st): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<RegisterWebReq>,
 ) -> Response {
     let cfg = st.config.read().await.clone();
     if !cfg.player_portal.allow_web_registration {
         return err_resp(StatusCode::FORBIDDEN, "web registration is disabled");
+    }
+    let client_ip = extract_client_ip(&headers);
+    if cfg.turnstile.enabled {
+        let tok = req.turnstile_token.as_deref().unwrap_or("");
+        if let Err(msg) = verify_turnstile_token(
+            &cfg.turnstile,
+            tok,
+            Some("register"),
+            if client_ip.is_empty() { None } else { Some(&client_ip) },
+        )
+        .await
+        {
+            return err_resp(StatusCode::FORBIDDEN, msg);
+        }
     }
     let username = req.username.trim();
     if username.len() < 3
@@ -1535,6 +1905,54 @@ async fn auth_register(
         .is_some()
     {
         return err_resp(StatusCode::CONFLICT, "username already exists");
+    }
+
+    let mut verified_email_pair: Option<(String, String)> = None;
+    let needs_email = cfg.email_verification.enabled && cfg.email_verification.require_on_register;
+    let raw_email = req.email.as_deref().map(str::trim).unwrap_or("");
+    if needs_email || !raw_email.is_empty() {
+        if !cfg.email_verification.enabled {
+            return err_resp(StatusCode::BAD_REQUEST, "email verification is not enabled");
+        }
+        if raw_email.is_empty() {
+            return err_resp(StatusCode::BAD_REQUEST, "email is required");
+        }
+        let code = req.email_code.as_deref().map(str::trim).unwrap_or("");
+        if code.is_empty() {
+            return err_resp(StatusCode::BAD_REQUEST, "email_code is required");
+        }
+        let (norm_email, canon_email) =
+            match normalize_and_validate_email(raw_email, &cfg.email_verification.allowed_domains) {
+                Ok(v) => v,
+                Err(msg) => return err_resp(StatusCode::BAD_REQUEST, msg),
+            };
+        if st
+            .db
+            .get_web_user_by_canonical_email(&canon_email)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return err_resp(StatusCode::CONFLICT, "this email address is already registered");
+        }
+        let code_hash = hash_email_code(&cfg.jwt_secret, "register", &canon_email, code);
+        match st.db.verify_and_consume_email_code(
+            "register",
+            &canon_email,
+            &code_hash,
+            now_micros(),
+            cfg.email_verification.max_verify_attempts.max(1),
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                return err_resp(
+                    StatusCode::BAD_REQUEST,
+                    "invalid or expired email verification code",
+                )
+            }
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+        verified_email_pair = Some((norm_email, canon_email));
     }
 
     // Validate takeover linkage or save import BEFORE creating the web_user row
@@ -1611,6 +2029,15 @@ async fn auth_register(
         Ok(id) => id,
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
+    if let Some((norm_email, canon_email)) = verified_email_pair {
+        let now_email_us = now_micros();
+        if let Err(e) = st
+            .db
+            .update_web_user_email(wid, &norm_email, &canon_email, now_email_us, now_email_us)
+        {
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+    }
 
     let mut imported_game_user_id: Option<i64> = None;
     let now_us = now_micros();
@@ -1661,11 +2088,48 @@ async fn auth_register(
 struct LoginWebReq {
     username: String,
     password: String,
+    #[serde(default)]
+    turnstile_token: Option<String>,
 }
 
-async fn auth_login(State(st): State<AppState>, Json(req): Json<LoginWebReq>) -> Response {
-    let username = req.username.trim();
-    let Ok(Some(user)) = st.db.get_web_user_by_username(username) else {
+async fn auth_login(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<LoginWebReq>,
+) -> Response {
+    let cfg = st.config.read().await.clone();
+    if cfg.turnstile.enabled {
+        let client_ip = extract_client_ip(&headers);
+        let tok = req.turnstile_token.as_deref().unwrap_or("");
+        if let Err(msg) = verify_turnstile_token(
+            &cfg.turnstile,
+            tok,
+            Some("login"),
+            if client_ip.is_empty() {
+                None
+            } else {
+                Some(&client_ip)
+            },
+        )
+        .await
+        {
+            return err_resp(StatusCode::FORBIDDEN, msg);
+        }
+    }
+
+    let login_id = req.username.trim();
+    let user_opt = if login_id.contains('@') {
+        if let Ok((_, canon)) =
+            normalize_and_validate_email(login_id, &cfg.email_verification.allowed_domains)
+        {
+            st.db.get_web_user_by_canonical_email(&canon).ok().flatten()
+        } else {
+            st.db.get_web_user_by_username(login_id).ok().flatten()
+        }
+    } else {
+        st.db.get_web_user_by_username(login_id).ok().flatten()
+    };
+    let Some(user) = user_opt else {
         return err_resp(StatusCode::UNAUTHORIZED, "invalid username or password");
     };
     if !verify_password(&req.password, &user.password_hash) {
@@ -1674,14 +2138,391 @@ async fn auth_login(State(st): State<AppState>, Json(req): Json<LoginWebReq>) ->
     if user.disabled {
         return err_resp(StatusCode::FORBIDDEN, "web account has been disabled");
     }
-    let secret = st.config.read().await.jwt_secret.clone();
-    let token = make_web_jwt(user.web_user_id, &secret);
+    let token = make_web_jwt(user.web_user_id, &cfg.jwt_secret);
     Json(json!({
         "ok": true,
         "token": token,
         "web_user": web_user_json(&st, &user),
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+struct LoginEmailReq {
+    email: String,
+    email_code: String,
+}
+
+async fn auth_login_email(
+    State(st): State<AppState>,
+    Json(req): Json<LoginEmailReq>,
+) -> Response {
+    let cfg = st.config.read().await.clone();
+    if !cfg.email_verification.enabled {
+        return err_resp(StatusCode::BAD_REQUEST, "email verification is not enabled");
+    }
+    let (_, canon_email) =
+        match normalize_and_validate_email(&req.email, &cfg.email_verification.allowed_domains) {
+            Ok(v) => v,
+            Err(msg) => return err_resp(StatusCode::BAD_REQUEST, msg),
+        };
+    let code_hash = hash_email_code(&cfg.jwt_secret, "login", &canon_email, &req.email_code);
+    match st.db.verify_and_consume_email_code(
+        "login",
+        &canon_email,
+        &code_hash,
+        now_micros(),
+        cfg.email_verification.max_verify_attempts.max(1),
+    ) {
+        Ok(true) => {}
+        Ok(false) => {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "invalid or expired email verification code",
+            );
+        }
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+    let Some(user) = st
+        .db
+        .get_web_user_by_canonical_email(&canon_email)
+        .ok()
+        .flatten()
+    else {
+        return err_resp(StatusCode::NOT_FOUND, "no account is bound to this email");
+    };
+    if user.disabled {
+        return err_resp(StatusCode::FORBIDDEN, "web account has been disabled");
+    }
+    let token = make_web_jwt(user.web_user_id, &cfg.jwt_secret);
+    Json(json!({
+        "ok": true,
+        "token": token,
+        "web_user": web_user_json(&st, &user),
+    }))
+    .into_response()
+}
+
+fn passkey_json(p: &crate::db::WebPasskeyRow) -> JsonValue {
+    json!({
+        "id": p.id,
+        "credential_id": p.credential_id,
+        "label": p.label,
+        "alg": p.alg,
+        "transports": p.transports,
+        "created_at": p.created_at,
+        "last_used_at": p.last_used_at,
+    })
+}
+
+fn parse_transports_csv(raw: &str) -> Vec<&str> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+#[derive(Deserialize, Default)]
+struct PasskeyLoginStartReq {
+    #[serde(default)]
+    username: Option<String>,
+}
+
+async fn auth_passkey_login_start(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Option<Json<PasskeyLoginStartReq>>,
+) -> Response {
+    let cfg = st.config.read().await.clone();
+    let (rp_id, origin) =
+        match resolve_rp_and_origin(&headers, &cfg.player_portal.public_portal_url) {
+            Ok(v) => v,
+            Err(msg) => return err_resp(StatusCode::BAD_REQUEST, msg),
+        };
+    let mut allow_credentials: Vec<JsonValue> = Vec::new();
+    if let Some(hint) = body
+        .and_then(|b| b.0.username)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        let user_opt = if hint.contains('@') {
+            normalize_and_validate_email(&hint, &cfg.email_verification.allowed_domains)
+                .ok()
+                .and_then(|(_, c)| st.db.get_web_user_by_canonical_email(&c).ok().flatten())
+        } else {
+            st.db.get_web_user_by_username(&hint).ok().flatten()
+        };
+        if let Some(u) = user_opt {
+            if let Ok(list) = st.db.list_web_passkeys_by_user(u.web_user_id) {
+                for p in list {
+                    let tr = parse_transports_csv(&p.transports);
+                    allow_credentials.push(json!({
+                        "type": "public-key",
+                        "id": p.credential_id,
+                        "transports": tr,
+                    }));
+                }
+            }
+        }
+    }
+    let (challenge_id, challenge_b64u) = create_challenge("login", None, rp_id.clone(), origin);
+    Json(json!({
+        "ok": true,
+        "challenge_id": challenge_id,
+        "options": {
+            "challenge": challenge_b64u,
+            "rpId": rp_id,
+            "timeout": 120000,
+            "userVerification": "preferred",
+            "allowCredentials": allow_credentials,
+        }
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct PasskeyLoginFinishReq {
+    challenge_id: String,
+    credential_id: String,
+    client_data_json: String,
+    authenticator_data: String,
+    signature: String,
+}
+
+async fn auth_passkey_login_finish(
+    State(st): State<AppState>,
+    Json(req): Json<PasskeyLoginFinishReq>,
+) -> Response {
+    let ch = match consume_challenge(&req.challenge_id, "login", None) {
+        Ok(c) => c,
+        Err(msg) => return err_resp(StatusCode::BAD_REQUEST, msg),
+    };
+    let cred_id = req.credential_id.trim();
+    let Some(pk) = st
+        .db
+        .get_web_passkey_by_credential_id(cred_id)
+        .ok()
+        .flatten()
+    else {
+        return err_resp(StatusCode::UNAUTHORIZED, "unknown passkey credential");
+    };
+    let new_sign_count = match verify_authentication_response(
+        &ch,
+        &pk.public_key_cose,
+        pk.sign_count,
+        &req.client_data_json,
+        &req.authenticator_data,
+        &req.signature,
+    ) {
+        Ok(sc) => sc,
+        Err(msg) => return err_resp(StatusCode::UNAUTHORIZED, msg),
+    };
+    let Some(user) = st.db.get_web_user_by_id(pk.web_user_id).ok().flatten() else {
+        return err_resp(StatusCode::UNAUTHORIZED, "web user not found");
+    };
+    if user.disabled {
+        return err_resp(StatusCode::FORBIDDEN, "web account has been disabled");
+    }
+    let _ = st
+        .db
+        .update_web_passkey_usage(pk.id, new_sign_count, now_micros());
+    let secret = st.config.read().await.jwt_secret.clone();
+    let token = make_web_jwt(user.web_user_id, &secret);
+    st.logs.info(
+        "portal",
+        format!("玩家通过 Passkey 登录: @{} (wid={})", user.username, user.web_user_id),
+    );
+    Json(json!({
+        "ok": true,
+        "token": token,
+        "web_user": web_user_json(&st, &user),
+    }))
+    .into_response()
+}
+
+async fn auth_passkey_list(State(st): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_web_user(&st, &headers).await {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let list: Vec<JsonValue> = st
+        .db
+        .list_web_passkeys_by_user(user.web_user_id)
+        .unwrap_or_default()
+        .iter()
+        .map(passkey_json)
+        .collect();
+    Json(json!({ "ok": true, "passkeys": list })).into_response()
+}
+
+async fn auth_passkey_register_start(State(st): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_web_user(&st, &headers).await {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let cfg = st.config.read().await.clone();
+    let (rp_id, origin) =
+        match resolve_rp_and_origin(&headers, &cfg.player_portal.public_portal_url) {
+            Ok(v) => v,
+            Err(msg) => return err_resp(StatusCode::BAD_REQUEST, msg),
+        };
+    let rp_name = if cfg.player_portal.site_title.trim().is_empty() {
+        "Sirius"
+    } else {
+        cfg.player_portal.site_title.trim()
+    };
+    let existing = st
+        .db
+        .list_web_passkeys_by_user(user.web_user_id)
+        .unwrap_or_default();
+    let exclude: Vec<JsonValue> = existing
+        .iter()
+        .map(|p| {
+            json!({
+                "type": "public-key",
+                "id": p.credential_id,
+                "transports": parse_transports_csv(&p.transports),
+            })
+        })
+        .collect();
+    let (challenge_id, challenge_b64u) = create_challenge(
+        "register",
+        Some(user.web_user_id),
+        rp_id.clone(),
+        origin,
+    );
+    let user_handle = URL_SAFE_NO_PAD.encode(user.web_user_id.to_be_bytes());
+    let display = if user.display_name.trim().is_empty() {
+        user.username.clone()
+    } else {
+        user.display_name.clone()
+    };
+    Json(json!({
+        "ok": true,
+        "challenge_id": challenge_id,
+        "options": {
+            "challenge": challenge_b64u,
+            "rp": { "id": rp_id, "name": rp_name },
+            "user": {
+                "id": user_handle,
+                "name": user.username,
+                "displayName": display,
+            },
+            "pubKeyCredParams": [
+                { "type": "public-key", "alg": -7 },
+                { "type": "public-key", "alg": -257 },
+                { "type": "public-key", "alg": -8 },
+            ],
+            "authenticatorSelection": {
+                "residentKey": "required",
+                "requireResidentKey": true,
+                "userVerification": "preferred",
+            },
+            "excludeCredentials": exclude,
+            "timeout": 120000,
+            "attestation": "none",
+        }
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct PasskeyRegisterFinishReq {
+    challenge_id: String,
+    client_data_json: String,
+    attestation_object: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    transports: Vec<String>,
+}
+
+async fn auth_passkey_register_finish(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<PasskeyRegisterFinishReq>,
+) -> Response {
+    let user = match require_web_user(&st, &headers).await {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let ch = match consume_challenge(&req.challenge_id, "register", Some(user.web_user_id)) {
+        Ok(c) => c,
+        Err(msg) => return err_resp(StatusCode::BAD_REQUEST, msg),
+    };
+    let reg = match verify_registration_response(&ch, &req.client_data_json, &req.attestation_object)
+    {
+        Ok(v) => v,
+        Err(msg) => return err_resp(StatusCode::BAD_REQUEST, msg),
+    };
+    if st
+        .db
+        .get_web_passkey_by_credential_id(&reg.credential_id)
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return err_resp(StatusCode::CONFLICT, "this passkey is already registered");
+    }
+    let clean_label: String = if req.label.trim().is_empty() {
+        "Passkey".to_string()
+    } else {
+        req.label.trim().chars().take(64).collect()
+    };
+    let transports_csv: String = req
+        .transports
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
+    let now_us = now_micros();
+    let id = match st.db.insert_web_passkey(
+        user.web_user_id,
+        &reg.credential_id,
+        &reg.public_key_cose,
+        reg.alg,
+        reg.sign_count,
+        &clean_label,
+        &transports_csv,
+        now_us,
+    ) {
+        Ok(id) => id,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    st.logs.info(
+        "portal",
+        format!("玩家添加 Passkey: @{} (wid={}, label={clean_label})", user.username, user.web_user_id),
+    );
+    Json(json!({
+        "ok": true,
+        "passkey": {
+            "id": id,
+            "credential_id": reg.credential_id,
+            "label": clean_label,
+            "alg": reg.alg,
+            "transports": transports_csv,
+            "created_at": now_us,
+            "last_used_at": 0,
+        }
+    }))
+    .into_response()
+}
+
+async fn auth_passkey_delete(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    let user = match require_web_user(&st, &headers).await {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    match st.db.delete_web_passkey(id, user.web_user_id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => err_resp(StatusCode::NOT_FOUND, "passkey not found"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
 #[derive(Deserialize)]

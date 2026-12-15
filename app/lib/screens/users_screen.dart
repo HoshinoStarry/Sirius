@@ -846,6 +846,7 @@ class _UsersScreenState extends State<UsersScreen> {
     final wid = (w['web_user_id'] as num?)?.toInt() ?? 0;
     final username = (w['username'] ?? '').toString();
     final displayName = (w['display_name'] ?? '').toString();
+    final email = (w['email'] ?? '').toString().trim();
     final role = (w['role'] ?? 'player').toString();
     final isAdmin = role == 'admin';
     final disabled = w['disabled'] == true || w['disabled'] == 1;
@@ -949,6 +950,13 @@ class _UsersScreenState extends State<UsersScreen> {
                           label: context.tr('users_web_disabled'),
                           backgroundColor: cs.errorContainer,
                           foregroundColor: cs.onErrorContainer,
+                        ),
+                      if (email.isNotEmpty)
+                        InlineBadge(
+                          icon: Icons.mail_outline,
+                          label: email,
+                          backgroundColor: cs.surfaceContainerHighest,
+                          foregroundColor: cs.onSurfaceVariant,
                         ),
                       if (ban > 0)
                         InlineBadge(
@@ -1074,6 +1082,44 @@ class _WebUserDetailPageState extends State<_WebUserDetailPage> {
     _snack(res?['ok'] == true ? context.tr('users_pw_reset_done') : context.tr('common_op_failed'));
   }
 
+  Future<void> _setWebEmailDialog(String username, String currentEmail) async {
+    final updatedMsg = context.tr('users_email_updated');
+    final clearedMsg = context.tr('users_email_cleared');
+    final failMsg = context.tr('common_op_failed');
+    final ctrl = TextEditingController(text: currentEmail);
+    final nextEmail = await showResponsiveSheet<String>(
+      context: context,
+      title: context.trFmt('users_set_email_title', {'name': username}),
+      builder: (ctx) => TextField(
+        controller: ctrl,
+        keyboardType: TextInputType.emailAddress,
+        decoration: InputDecoration(
+          labelText: ctx.tr('portal_email'),
+          helperText: ctx.tr('users_email_hint_empty'),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(context.tr('common_cancel'))),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(ctrl.text.trim()),
+          child: Text(context.tr('common_confirm')),
+        ),
+      ],
+    );
+    ctrl.dispose();
+    if (nextEmail == null) return;
+    setState(() => _busy = true);
+    final res = await widget.bridge.setWebUserEmail(widget.webUserId, nextEmail);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (res?['ok'] == true) {
+      _snack(nextEmail.isEmpty ? clearedMsg : updatedMsg);
+      await _refresh();
+    } else {
+      _snack((res?['error'] ?? failMsg).toString());
+    }
+  }
+
   Future<void> _openApproveDevDialog(Map<String, dynamic> app) async {
     final id = (app['id'] as num?)?.toInt() ?? 0;
     final name = (app['app_name'] ?? 'App #$id').toString();
@@ -1125,6 +1171,7 @@ class _WebUserDetailPageState extends State<_WebUserDetailPage> {
     final wid = widget.webUserId;
     final username = (_webUser['username'] ?? '').toString();
     final displayName = (_webUser['display_name'] ?? '').toString();
+    final email = (_webUser['email'] ?? '').toString().trim();
     final role = (_webUser['role'] ?? 'player').toString();
     final isAdmin = role == 'admin';
     final disabled = _webUser['disabled'] == true || _webUser['disabled'] == 1;
@@ -1196,6 +1243,13 @@ class _WebUserDetailPageState extends State<_WebUserDetailPage> {
                                           backgroundColor: cs.errorContainer,
                                           foregroundColor: cs.onErrorContainer,
                                         ),
+                                      if (email.isNotEmpty)
+                                        InlineBadge(
+                                          icon: Icons.mail_outline,
+                                          label: email,
+                                          backgroundColor: cs.surfaceContainerHighest,
+                                          foregroundColor: cs.onSurfaceVariant,
+                                        ),
                                     ],
                                   ),
                                   const SizedBox(height: 2),
@@ -1243,6 +1297,11 @@ class _WebUserDetailPageState extends State<_WebUserDetailPage> {
                             OutlinedButton(
                               onPressed: _busy ? null : () => _resetPasswordDialog(username),
                               child: Text(context.tr('users_reset_pw')),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: _busy ? null : () => _setWebEmailDialog(username, email),
+                              icon: const Icon(Icons.mail_outline, size: 16),
+                              label: Text(context.tr('users_set_email')),
                             ),
                             FilledButton.tonal(
                               onPressed: canToggleDisable

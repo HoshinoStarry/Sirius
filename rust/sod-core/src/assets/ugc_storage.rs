@@ -227,18 +227,18 @@ mod tests {
     fn sanitize_and_build_urls() {
         let cfg = UgcStorageConfig {
             enabled: true,
-            endpoint: "https://sod-assets.hoshino.games/".to_string(),
+            endpoint: "https://assets.sirius.hoshino.games/".to_string(),
             auth_token: "tok".to_string(),
-            public_base_url: "https://sod-assets.hoshino.games/ugc/".to_string(),
+            public_base_url: "https://assets.sirius.hoshino.games/ugc/".to_string(),
             allow_insecure_tls: false,
         };
         assert_eq!(
             build_ugc_manage_url(&cfg, "custom_charts/20001/1.enc").as_deref(),
-            Some("https://sod-assets.hoshino.games/_ugc/custom_charts/20001/1.enc")
+            Some("https://assets.sirius.hoshino.games/_ugc/custom_charts/20001/1.enc")
         );
         assert_eq!(
             build_ugc_public_url(&cfg, "photos/u1_p2.png").as_deref(),
-            Some("https://sod-assets.hoshino.games/ugc/photos/u1_p2.png")
+            Some("https://assets.sirius.hoshino.games/ugc/photos/u1_p2.png")
         );
         assert!(build_ugc_manage_url(&cfg, "../secret").is_none());
         assert!(build_ugc_manage_url(&cfg, "a\\b").is_none());

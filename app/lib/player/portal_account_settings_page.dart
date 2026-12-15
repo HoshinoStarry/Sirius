@@ -2,10 +2,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../l10n/app_l10n.dart';
 import '../services/clipboard_helper.dart';
+import '../services/passkey_helper.dart';
 import '../services/player_api.dart';
 import '../ui/app_theme.dart';
 import '../ui/app_widgets.dart';
 import '../ui/credits_page.dart';
+import '../widgets/turnstile_widget.dart';
 import 'portal_profile_screen.dart' show kThirdPartyScopes;
 import 'portal_shop_screen.dart';
 
@@ -43,6 +45,7 @@ class _PortalAccountSettingsPageState extends State<PortalAccountSettingsPage> {
   final Set<String> _devReqScopes = {'profile', 'scores', 'box'};
 
   List<Map<String, dynamic>> _devices = [];
+  List<Map<String, dynamic>> _passkeys = [];
   bool _loadingDevices = false;
   bool _loading = true;
   bool _busy = false;
@@ -127,6 +130,10 @@ class _PortalAccountSettingsPageState extends State<PortalAccountSettingsPage> {
       }
     }
     await _loadDeveloperStatus();
+    if (widget.api.isLoggedIn && PasskeyHelper.isSupported) {
+      final pks = await widget.api.listPasskeys();
+      if (mounted) setState(() => _passkeys = pks);
+    }
     if (!mounted) return;
     setState(() => _loading = false);
   }
@@ -501,6 +508,267 @@ class _PortalAccountSettingsPageState extends State<PortalAccountSettingsPage> {
     } else {
       _snack((res['error'] ?? context.tr('common_op_failed')).toString());
     }
+  }
+
+  Future<void> _bindEmailDialog() async {
+    final emailCtrl = TextEditingController(text: widget.api.webUserEmail);
+    final codeCtrl = TextEditingController();
+    String tsToken = '';
+    String? errMsg;
+    String? infoMsg;
+    int cooldown = 0;
+    bool sending = false;
+    bool submitting = false;
+    Timer? timer;
+
+    final ok = await showResponsiveSheet<bool>(
+      context: context,
+      title: widget.api.webUserEmailVerified
+          ? context.tr('portal_email_change_btn')
+          : context.tr('portal_email_bind_btn'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) {
+          Future<void> sendCode() async {
+            final email = emailCtrl.text.trim();
+            if (!email.contains('@') || !email.contains('.')) {
+              setS(() => errMsg = ctx.tr('portal_enter_email'));
+              return;
+            }
+            if (widget.api.turnstileEnabled && tsToken.isEmpty) {
+              setS(() => errMsg = ctx.tr('portal_turnstile_required'));
+              return;
+            }
+            setS(() {
+              sending = true;
+              errMsg = null;
+              infoMsg = null;
+            });
+            final res = await widget.api.sendEmailCode(
+              email: email,
+              purpose: 'bind_email',
+              turnstileToken: widget.api.turnstileEnabled ? tsToken : null,
+            );
+            if (!ctx.mounted) return;
+            setS(() {
+              sending = false;
+              tsToken = '';
+            });
+            if (res['ok'] == true) {
+              timer?.cancel();
+              cooldown = (res['cooldown_seconds'] as num?)?.toInt() ??
+                  widget.api.emailResendCooldown;
+              timer = Timer.periodic(const Duration(seconds: 1), (t) {
+                if (!ctx.mounted) {
+                  t.cancel();
+                  return;
+                }
+                if (cooldown <= 1) {
+                  t.cancel();
+                  setS(() => cooldown = 0);
+                } else {
+                  setS(() => cooldown--);
+                }
+              });
+              setS(() => infoMsg = ctx.trFmt('portal_code_sent', {'email': email}));
+            } else {
+              setS(() => errMsg = (res['error'] ?? ctx.tr('portal_auth_fail')).toString());
+            }
+          }
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: emailCtrl,
+                keyboardType: TextInputType.emailAddress,
+                decoration: InputDecoration(labelText: ctx.tr('portal_email')),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: codeCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(labelText: ctx.tr('portal_email_code')),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: (sending || cooldown > 0) ? null : sendCode,
+                    child: Text(cooldown > 0
+                        ? ctx.trFmt('portal_resend_wait', {'s': cooldown})
+                        : ctx.tr('portal_send_code')),
+                  ),
+                ],
+              ),
+              if (widget.api.turnstileEnabled) ...[
+                const SizedBox(height: 10),
+                TurnstileWidget(
+                  siteKey: widget.api.turnstileSiteKey,
+                  action: 'send_email_code',
+                  onToken: (t) => setS(() => tsToken = t),
+                  onExpired: () => setS(() => tsToken = ''),
+                ),
+              ],
+              if (infoMsg != null) ...[
+                const SizedBox(height: 8),
+                Text(infoMsg!, style: TextStyle(color: Theme.of(ctx).colorScheme.primary)),
+              ],
+              if (errMsg != null) ...[
+                const SizedBox(height: 8),
+                Text(errMsg!, style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+              ],
+              const SizedBox(height: 14),
+              FilledButton(
+                onPressed: submitting
+                    ? null
+                    : () async {
+                        final email = emailCtrl.text.trim();
+                        final code = codeCtrl.text.trim();
+                        if (!email.contains('@') || code.isEmpty) {
+                          setS(() => errMsg = ctx.tr('portal_enter_email_code'));
+                          return;
+                        }
+                        setS(() {
+                          submitting = true;
+                          errMsg = null;
+                        });
+                        final res = await widget.api.bindEmail(email: email, emailCode: code);
+                        if (!ctx.mounted) return;
+                        setS(() => submitting = false);
+                        if (res['ok'] == true) {
+                          Navigator.of(ctx).pop(true);
+                        } else {
+                          setS(() => errMsg = (res['error'] ?? ctx.tr('portal_auth_fail')).toString());
+                        }
+                      },
+                child: Text(ctx.tr('common_confirm')),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    timer?.cancel();
+    emailCtrl.dispose();
+    codeCtrl.dispose();
+    if (ok == true && mounted) {
+      _snack(context.tr('portal_email_bind_ok'));
+      setState(() {});
+    }
+  }
+
+  Future<void> _openPasskeySheet() async {
+    if (!PasskeyHelper.isSupported) {
+      _snack(context.tr('portal_passkey_unsupported'));
+      return;
+    }
+    final labelCtrl = TextEditingController();
+    var items = List<Map<String, dynamic>>.from(_passkeys);
+    var busy = false;
+    await showResponsiveSheet<void>(
+      context: context,
+      title: context.tr('portal_passkey_section'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) {
+          final ccs = Theme.of(ctx).colorScheme;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (items.isEmpty)
+                EmptyStateBox(
+                  message: ctx.tr('portal_passkey_empty'),
+                  icon: Icons.fingerprint,
+                )
+              else
+                ExpressiveListGroup(
+                  itemColor: ccs.surfaceContainer,
+                  children: items.map((pk) {
+                    final id = (pk['id'] as num?)?.toInt() ?? 0;
+                    final label = (pk['label'] ?? 'Passkey').toString();
+                    final createdAt = (pk['created_at'] as num?)?.toInt() ?? 0;
+                    String dateStr = '';
+                    if (createdAt > 0) {
+                      final dt = DateTime.fromMillisecondsSinceEpoch(createdAt ~/ 1000).toLocal();
+                      dateStr = '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+                    }
+                    return ListTile(
+                      leading: const Icon(Icons.fingerprint, size: 20),
+                      title: Text(label.isEmpty ? 'Passkey #$id' : label),
+                      subtitle: dateStr.isNotEmpty ? Text(dateStr) : null,
+                      trailing: IconButton(
+                        icon: Icon(Icons.delete_outline, color: ccs.error, size: 20),
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                setS(() => busy = true);
+                                final delOkMsg = ctx.tr('portal_passkey_deleted');
+                                final failMsg = ctx.tr('common_op_failed');
+                                final res = await widget.api.deletePasskey(id);
+                                if (!ctx.mounted) return;
+                                if (res['ok'] == true) {
+                                  items = items.where((e) => (e['id'] as num?)?.toInt() != id).toList();
+                                  if (mounted) setState(() => _passkeys = items);
+                                  setS(() => busy = false);
+                                  _snack(delOkMsg);
+                                } else {
+                                  setS(() => busy = false);
+                                  _snack((res['error'] ?? failMsg).toString());
+                                }
+                              },
+                      ),
+                    );
+                  }).toList(),
+                ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: labelCtrl,
+                decoration: InputDecoration(
+                  labelText: ctx.tr('portal_passkey_label'),
+                  prefixIcon: const Icon(Icons.badge_outlined, size: 20),
+                ),
+              ),
+              const SizedBox(height: 10),
+              FilledButton.icon(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final addedMsg = ctx.tr('portal_passkey_added');
+                        final failMsg = ctx.tr('common_op_failed');
+                        setS(() => busy = true);
+                        final res = await widget.api.registerPasskey(label: labelCtrl.text.trim());
+                        if (!ctx.mounted) return;
+                        if (res['ok'] == true) {
+                          labelCtrl.clear();
+                          final fresh = await widget.api.listPasskeys();
+                          if (!ctx.mounted) return;
+                          items = fresh;
+                          if (mounted) setState(() => _passkeys = fresh);
+                          setS(() => busy = false);
+                          _snack(addedMsg);
+                        } else {
+                          setS(() => busy = false);
+                          _snack((res['error'] ?? failMsg).toString());
+                        }
+                      },
+                icon: busy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.fingerprint, size: 18),
+                label: Text(ctx.tr('portal_passkey_add')),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    labelCtrl.dispose();
   }
 
   Future<void> _changePasswordDialog() async {
@@ -1250,6 +1518,37 @@ class _PortalAccountSettingsPageState extends State<PortalAccountSettingsPage> {
                   ],
                   ExpressiveListGroup(
                     children: [
+                      if (widget.api.emailVerificationEnabled)
+                        ListTile(
+                          leading: const Icon(Icons.mark_email_read_outlined, size: 20),
+                          title: Text(context.tr('portal_email_section')),
+                          subtitle: Text(
+                            widget.api.webUserEmailVerified &&
+                                    widget.api.webUserEmail.isNotEmpty
+                                ? context.trFmt('portal_email_bound', {'email': widget.api.webUserEmail})
+                                : context.tr('portal_email_unbound'),
+                          ),
+                          trailing: TextButton(
+                            onPressed: _bindEmailDialog,
+                            child: Text(
+                              widget.api.webUserEmailVerified
+                                  ? context.tr('portal_email_change_btn')
+                                  : context.tr('portal_email_bind_btn'),
+                            ),
+                          ),
+                        ),
+                      if (PasskeyHelper.isSupported)
+                        ListTile(
+                          leading: const Icon(Icons.fingerprint, size: 20),
+                          title: Text(context.tr('portal_passkey_section')),
+                          subtitle: Text(
+                            _passkeys.isEmpty
+                                ? context.tr('portal_passkey_empty')
+                                : context.trFmt('portal_passkey_count', {'n': _passkeys.length}),
+                          ),
+                          trailing: const Icon(Icons.chevron_right, size: 20),
+                          onTap: _openPasskeySheet,
+                        ),
                       ListTile(
                         leading: const Icon(Icons.lock_reset, size: 20),
                         title: Text(context.tr('portal_change_pw')),
@@ -1259,9 +1558,12 @@ class _PortalAccountSettingsPageState extends State<PortalAccountSettingsPage> {
                       ListTile(
                         leading: Icon(Icons.logout, size: 20, color: cs.error),
                         title: Text(context.tr('portal_logout'), style: TextStyle(color: cs.error)),
-                        onTap: () {
-                          widget.api.logout();
-                          Navigator.of(context).pop(true);
+                        onTap: () async {
+                          final ok = await confirmLogoutDialog(context);
+                          if (ok && context.mounted) {
+                            widget.api.logout();
+                            Navigator.of(context).pop(true);
+                          }
                         },
                       ),
                     ],
