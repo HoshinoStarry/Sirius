@@ -51,6 +51,7 @@ Open `http://<IP>:18080/` for the Player Portal and `http://<IP>:18080/admin/` f
 | Reference | Link |
 |---|---|
 | Architecture | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| Full API Reference | [docs/API.md](docs/API.md) |
 | Developer Open API | [docs/OPEN_API.md](docs/OPEN_API.md) |
 | Security checklist | [SECURITY.md](SECURITY.md) |
 | Attribution & notice | [NOTICE](NOTICE) |

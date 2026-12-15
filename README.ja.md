@@ -51,6 +51,7 @@ cd app && flutter pub get && flutter build apk --release
 | 資料・参照 | リンク |
 |---|---|
 | アーキテクチャ | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| 完全 API ドキュメント | [docs/API.md](docs/API.md) |
 | Open API 仕様 | [docs/OPEN_API.md](docs/OPEN_API.md) |
 | セキュリティチェックリスト | [SECURITY.md](SECURITY.md) |
 | 帰属表示・変更通知 | [NOTICE](NOTICE) |

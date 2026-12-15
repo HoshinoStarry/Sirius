@@ -51,6 +51,7 @@ cd app && flutter pub get && flutter build apk --release
 | 项目文档 / 参考 | 链接 |
 |---|---|
 | 架构说明 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| 完整 API 文档 | [docs/API.md](docs/API.md) |
 | 开发者 Open API 与授权 | [docs/OPEN_API.md](docs/OPEN_API.md) |
 | 安全配置清单 | [SECURITY.md](SECURITY.md) |
 | 归属与修改声明 | [NOTICE](NOTICE) |
