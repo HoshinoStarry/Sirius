@@ -687,116 +687,48 @@ class _PortalHomeScreenState extends State<PortalHomeScreen> {
     if (!showAndroid && !showIos) return null;
 
     final requireLogin = dl['require_login_to_download'] == true;
-    final targetApi = (dl['api_url'] ?? '').toString().trim();
+    final ver = (android['client_version'] ?? ios['client_version'] ?? '').toString().trim();
 
-    Widget buildPlatformCard({
+    void triggerDownload(String platform) {
+      if (requireLogin && !widget.api.isLoggedIn) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.tr('portal_client_dl_login_required'))),
+        );
+        widget.onOpenLogin?.call();
+        return;
+      }
+      final base = widget.api.baseUrl;
+      final path = '$base/_player/public/clients/$platform';
+      final url = (requireLogin && widget.api.token.isNotEmpty)
+          ? '$path?token=${Uri.encodeQueryComponent(widget.api.token)}'
+          : path;
+      widget.api.openUrl(url);
+    }
+
+    Widget buildBtn({
       required String platform,
       required IconData icon,
-      required String title,
-      required String tip,
+      required String labelPrefix,
       required Map<String, dynamic> info,
+      required bool primary,
     }) {
       final ready = info['ready'] == true;
       final patching = info['status'] == 'patching';
-      final ver = (info['client_version'] ?? '').toString().trim();
       final size = (info['size'] as num?)?.toInt() ?? 0;
-      final sha = (info['sha256'] ?? '').toString().trim();
-      final shortSha = sha.length >= 10 ? sha.substring(0, 10) : sha;
-      final fname = (info['filename'] ?? '').toString().trim();
-
-      return Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: cs.surface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.45)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, size: 20, color: cs.primary),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                if (ver.isNotEmpty)
-                  InlineBadge(
-                    label: 'v$ver',
-                    backgroundColor: cs.primaryContainer,
-                    foregroundColor: cs.onPrimaryContainer,
-                  ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              tip,
-              style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
-            ),
-            const SizedBox(height: 10),
-            if (patching) ...[
-              const LinearProgressIndicator(),
-              const SizedBox(height: 6),
-              Text(
-                context.tr('portal_client_dl_patching'),
-                style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
-              ),
-            ] else if (ready) ...[
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (fname.isNotEmpty)
-                    Text(
-                      fname,
-                      style: tt.labelSmall?.copyWith(fontFamily: 'monospace'),
-                    ),
-                  if (size > 0)
-                    InlineBadge(
-                      label: _fmtBytes(size),
-                      backgroundColor: cs.surfaceContainerHighest,
-                      foregroundColor: cs.onSurfaceVariant,
-                    ),
-                  if (shortSha.isNotEmpty)
-                    Text(
-                      'SHA256: $shortSha…',
-                      style: tt.labelSmall?.copyWith(
-                        fontFamily: 'monospace',
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              FilledButton.icon(
-                onPressed: () {
-                  if (requireLogin && !widget.api.isLoggedIn) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(context.tr('portal_client_dl_login_required')),
-                      ),
-                    );
-                    widget.onOpenLogin?.call();
-                    return;
-                  }
-                  final base = widget.api.baseUrl;
-                  final path = '$base/_player/public/clients/$platform';
-                  final url = (requireLogin && widget.api.token.isNotEmpty)
-                      ? '$path?token=${Uri.encodeQueryComponent(widget.api.token)}'
-                      : path;
-                  widget.api.openUrl(url);
-                },
-                icon: const Icon(Icons.download_rounded, size: 18),
-                label: Text(context.tr('portal_client_dl_btn')),
-              ),
-            ],
-          ],
-        ),
+      final text = patching
+          ? '$labelPrefix · ...'
+          : (size > 0 ? '$labelPrefix · ${_fmtBytes(size)}' : labelPrefix);
+      if (primary) {
+        return FilledButton.icon(
+          onPressed: ready ? () => triggerDownload(platform) : null,
+          icon: Icon(icon, size: 18),
+          label: Text(text),
+        );
+      }
+      return FilledButton.tonalIcon(
+        onPressed: ready ? () => triggerDownload(platform) : null,
+        icon: Icon(icon, size: 18),
+        label: Text(text),
       );
     }
 
@@ -807,46 +739,42 @@ class _PortalHomeScreenState extends State<PortalHomeScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.install_mobile_rounded, size: 22, color: cs.primary),
+              Icon(Icons.download_rounded, size: 20, color: cs.primary),
               const SizedBox(width: 8),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      context.tr('portal_client_dl_title'),
-                      style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                    Text(
-                      targetApi.isNotEmpty
-                          ? '${context.tr('portal_client_dl_sub')} · $targetApi'
-                          : context.tr('portal_client_dl_sub'),
-                      style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
-                    ),
-                  ],
+                child: Text(
+                  context.tr('portal_client_dl_page_title'),
+                  style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ),
+              if (ver.isNotEmpty)
+                InlineBadge(
+                  label: 'v$ver',
+                  backgroundColor: cs.primaryContainer,
+                  foregroundColor: cs.onPrimaryContainer,
+                ),
             ],
           ),
-          const SizedBox(height: 12),
-          ResponsiveFormRow(
-            mobileColumns: 1,
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
             children: [
               if (showAndroid)
-                buildPlatformCard(
+                buildBtn(
                   platform: 'android',
                   icon: Icons.android_rounded,
-                  title: context.tr('portal_client_dl_android'),
-                  tip: context.tr('portal_client_dl_android_tip'),
+                  labelPrefix: 'Android APK',
                   info: android,
+                  primary: true,
                 ),
               if (showIos)
-                buildPlatformCard(
+                buildBtn(
                   platform: 'ios',
                   icon: Icons.apple_rounded,
-                  title: context.tr('portal_client_dl_ios'),
-                  tip: context.tr('portal_client_dl_ios_tip'),
+                  labelPrefix: 'iOS IPA',
                   info: ios,
+                  primary: false,
                 ),
             ],
           ),
