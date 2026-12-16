@@ -661,18 +661,6 @@ class _PortalHomeScreenState extends State<PortalHomeScreen> {
     });
   }
 
-  String _fmtBytes(int bytes) {
-    if (bytes <= 0) return '0 B';
-    const units = ['B', 'KB', 'MB', 'GB'];
-    var v = bytes.toDouble();
-    var idx = 0;
-    while (v >= 1024 && idx < units.length - 1) {
-      v /= 1024;
-      idx++;
-    }
-    return '${v.toStringAsFixed(idx == 0 ? 0 : 1)} ${units[idx]}';
-  }
-
   Widget? _buildClientDownloadsCard(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
@@ -705,80 +693,68 @@ class _PortalHomeScreenState extends State<PortalHomeScreen> {
       widget.api.openUrl(url);
     }
 
-    Widget buildBtn({
-      required String platform,
-      required IconData icon,
-      required String labelPrefix,
-      required Map<String, dynamic> info,
-      required bool primary,
-    }) {
-      final ready = info['ready'] == true;
-      final patching = info['status'] == 'patching';
-      final size = (info['size'] as num?)?.toInt() ?? 0;
-      final text = patching
-          ? '$labelPrefix · ...'
-          : (size > 0 ? '$labelPrefix · ${_fmtBytes(size)}' : labelPrefix);
-      if (primary) {
-        return FilledButton.icon(
-          onPressed: ready ? () => triggerDownload(platform) : null,
-          icon: Icon(icon, size: 18),
-          label: Text(text),
-        );
-      }
-      return FilledButton.tonalIcon(
-        onPressed: ready ? () => triggerDownload(platform) : null,
-        icon: Icon(icon, size: 18),
-        label: Text(text),
-      );
-    }
+    final compactStyle = ButtonStyle(
+      minimumSize: WidgetStateProperty.all(const Size(0, 36)),
+      padding: WidgetStateProperty.all(const EdgeInsets.symmetric(horizontal: 14)),
+    );
 
     return ExpressiveHeroCard(
       color: cs.secondaryContainer.withValues(alpha: 0.35),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.download_rounded, size: 20, color: cs.primary),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      radius: 22,
+      child: SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.download_rounded, size: 18, color: cs.primary),
+                const SizedBox(width: 8),
+                Text(
                   context.tr('portal_client_dl_page_title'),
-                  style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                  style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
                 ),
-              ),
-              if (ver.isNotEmpty)
-                InlineBadge(
-                  label: 'v$ver',
-                  backgroundColor: cs.primaryContainer,
-                  foregroundColor: cs.onPrimaryContainer,
-                ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            children: [
-              if (showAndroid)
-                buildBtn(
-                  platform: 'android',
-                  icon: Icons.android_rounded,
-                  labelPrefix: 'Android APK',
-                  info: android,
-                  primary: true,
-                ),
-              if (showIos)
-                buildBtn(
-                  platform: 'ios',
-                  icon: Icons.apple_rounded,
-                  labelPrefix: 'iOS IPA',
-                  info: ios,
-                  primary: false,
-                ),
-            ],
-          ),
-        ],
+                if (ver.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  InlineBadge(
+                    label: 'v$ver',
+                    backgroundColor: cs.primaryContainer,
+                    foregroundColor: cs.onPrimaryContainer,
+                  ),
+                ],
+              ],
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                if (showAndroid)
+                  FilledButton.icon(
+                    style: compactStyle,
+                    onPressed: android['ready'] == true
+                        ? () => triggerDownload('android')
+                        : null,
+                    icon: const Icon(Icons.android_rounded, size: 16),
+                    label: const Text('Android'),
+                  ),
+                if (showIos)
+                  FilledButton.tonalIcon(
+                    style: compactStyle,
+                    onPressed: ios['ready'] == true
+                        ? () => triggerDownload('ios')
+                        : null,
+                    icon: const Icon(Icons.apple_rounded, size: 16),
+                    label: const Text('iOS'),
+                  ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

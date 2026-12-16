@@ -25,7 +25,6 @@ class SodMobileApp extends StatefulWidget {
   final bool? initialIsAdmin;
   final int? initialPortalTab;
   final bool openShopOnLaunch;
-  final bool openDownloadOnLaunch;
   final AppLang? initialLang;
   final String? initialEmailLoginToken;
 
@@ -34,7 +33,6 @@ class SodMobileApp extends StatefulWidget {
     this.initialIsAdmin,
     this.initialPortalTab,
     this.openShopOnLaunch = false,
-    this.openDownloadOnLaunch = false,
     this.initialLang,
     this.initialEmailLoginToken,
   });
@@ -47,7 +45,6 @@ class _SodMobileAppState extends State<SodMobileApp> {
   late bool _isAdmin;
   late int _portalInitialTab;
   late bool _openShopOnLaunch;
-  late bool _openDownloadOnLaunch;
   String? _initialEmailLoginToken;
   int? _adminInitialTab;
   int? _adminContentTab;
@@ -72,20 +69,15 @@ class _SodMobileAppState extends State<SodMobileApp> {
       _isAdmin = widget.initialIsAdmin!;
       _portalInitialTab = widget.initialPortalTab ?? 0;
       _openShopOnLaunch = widget.openShopOnLaunch;
-      _openDownloadOnLaunch = widget.openDownloadOnLaunch;
     } else if (kIsWeb) {
       final path = Uri.base.path;
       _isAdmin = path.startsWith('/admin');
       _openShopOnLaunch = widget.openShopOnLaunch || path.startsWith('/web-shop');
-      _openDownloadOnLaunch = widget.openDownloadOnLaunch ||
-          path.startsWith('/download') ||
-          path.startsWith('/clients');
       _portalInitialTab = widget.initialPortalTab ?? 0;
     } else {
       _isAdmin = true;
       _portalInitialTab = widget.initialPortalTab ?? 0;
       _openShopOnLaunch = widget.openShopOnLaunch;
-      _openDownloadOnLaunch = widget.openDownloadOnLaunch;
     }
   }
 
@@ -143,7 +135,6 @@ class _SodMobileAppState extends State<SodMobileApp> {
                   : PlayerPortalShell(
                       initialTab: _portalInitialTab,
                       openShopOnLaunch: _openShopOnLaunch,
-                      openDownloadOnLaunch: _openDownloadOnLaunch,
                       initialEmailLoginToken: _initialEmailLoginToken,
                       onOpenAdmin: ({int? adminTab, int? contentTab}) {
                         setState(() {
