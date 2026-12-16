@@ -125,6 +125,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _turnstileSecretKeyCtrl = TextEditingController();
   final _turnstileHostsCtrl = TextEditingController();
 
+  // Client Auto-Patch & Distribution (Web Admin)
+  final _publicApiUrlCtrl = TextEditingController();
+  final _publicRtUrlCtrl = TextEditingController();
+  bool _cpEnabled = true;
+  bool _cpAutoStart = true;
+  bool _cpRequireLogin = false;
+  final _cpApiUrlCtrl = TextEditingController();
+  final _cpSupportUrlCtrl = TextEditingController();
+  final _cpOriginalsDirCtrl = TextEditingController();
+  final _cpPrefixCtrl = TextEditingController(text: 'Sirius');
+  Map<String, dynamic>? _cpStatus;
+  bool _cpBusy = false;
+  String? _cpUploadingPlatform;
+  double _cpUploadProgress = 0;
+
   @override
   void initState() {
     super.initState();
@@ -189,6 +204,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _turnstileSiteKeyCtrl.dispose();
     _turnstileSecretKeyCtrl.dispose();
     _turnstileHostsCtrl.dispose();
+    _publicApiUrlCtrl.dispose();
+    _publicRtUrlCtrl.dispose();
+    _cpApiUrlCtrl.dispose();
+    _cpSupportUrlCtrl.dispose();
+    _cpOriginalsDirCtrl.dispose();
+    _cpPrefixCtrl.dispose();
     super.dispose();
   }
 
@@ -291,10 +312,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _turnstileHostsCtrl.text = (ts['expected_hostnames'] as List<dynamic>? ?? const [])
           .map((e) => e.toString())
           .join(', ');
+
+      _publicApiUrlCtrl.text = (cfg['public_api_url'] ?? '').toString();
+      _publicRtUrlCtrl.text = (cfg['public_realtime_url'] ?? '').toString();
+      final cp = (cfg['client_patcher'] as Map<String, dynamic>?) ?? {};
+      _cpEnabled = cp['enabled'] != false;
+      _cpAutoStart = cp['auto_patch_on_start'] != false;
+      _cpRequireLogin = cp['require_login_to_download'] == true;
+      _cpApiUrlCtrl.text = (cp['api_endpoint_url'] ?? '').toString();
+      _cpSupportUrlCtrl.text = (cp['support_url'] ?? '').toString();
+      _cpOriginalsDirCtrl.text = (cp['originals_dir'] ?? '').toString();
+      final pfx = (cp['download_filename_prefix'] ?? 'Sirius').toString().trim();
+      _cpPrefixCtrl.text = pfx.isEmpty ? 'Sirius' : pfx;
     });
     if (kIsWeb) {
-      await _refreshSensitiveWords();
+      await Future.wait([
+        _refreshSensitiveWords(),
+        _refreshClientPackages(),
+      ]);
     }
+  }
+
+  Future<void> _refreshClientPackages() async {
+    final res = await widget.bridge.fetchClientPackagesStatus();
+    if (!mounted || res == null) return;
+    setState(() => _cpStatus = res);
+  }
+
+  String _fmtCpBytes(int bytes) {
+    if (bytes <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    var v = bytes.toDouble();
+    var idx = 0;
+    while (v >= 1024 && idx < units.length - 1) {
+      v /= 1024;
+      idx++;
+    }
+    return '${v.toStringAsFixed(idx == 0 ? 0 : 1)} ${units[idx]}';
   }
 
   Future<void> _refreshSensitiveWords() async {
@@ -960,6 +1014,317 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Widget _buildClientPatcherTile(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final resolvedApi = (_cpStatus?['resolved_api_url'] ?? '').toString().trim();
+    final androidInfo = (_cpStatus?['android'] as Map<String, dynamic>?) ?? const {};
+    final iosInfo = (_cpStatus?['ios'] as Map<String, dynamic>?) ?? const {};
+
+    String statusLabel(String status) {
+      switch (status) {
+        case 'ready':
+          return context.tr('settings_cp_status_ready');
+        case 'patching':
+          return context.tr('settings_cp_status_patching');
+        case 'pending':
+          return context.tr('settings_cp_status_pending');
+        case 'error':
+          return context.tr('settings_cp_status_error');
+        default:
+          return context.tr('settings_cp_status_missing');
+      }
+    }
+
+    Widget buildPlatformCard(String platform, String title, IconData icon, Map<String, dynamic> info) {
+      final status = (info['status'] ?? 'missing').toString();
+      final ready = info['ready'] == true;
+      final patching = info['patching'] == true || status == 'patching';
+      final src = info['source'] as Map<String, dynamic>?;
+      final patched = info['patched'] as Map<String, dynamic>?;
+      final lastErr = (info['last_error'] ?? '').toString().trim();
+      final isUploading = _cpUploadingPlatform == platform;
+
+      final Color badgeBg;
+      final Color badgeFg;
+      if (status == 'ready') {
+        badgeBg = cs.primaryContainer;
+        badgeFg = cs.onPrimaryContainer;
+      } else if (status == 'error') {
+        badgeBg = cs.errorContainer;
+        badgeFg = cs.onErrorContainer;
+      } else if (patching || status == 'pending') {
+        badgeBg = cs.tertiaryContainer;
+        badgeFg = cs.onTertiaryContainer;
+      } else {
+        badgeBg = cs.surfaceContainerHighest;
+        badgeFg = cs.onSurfaceVariant;
+      }
+
+      return Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: cs.surfaceContainer,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.45)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 20, color: cs.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                InlineBadge(
+                  label: statusLabel(status),
+                  backgroundColor: badgeBg,
+                  foregroundColor: badgeFg,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (src != null)
+              Text(
+                '${context.tr('settings_cp_source')}: ${src['filename']} (${_fmtCpBytes((src['size'] as num?)?.toInt() ?? 0)})',
+                style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+              ),
+            if (patched != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                '${context.tr('settings_cp_output')}: ${patched['output_filename']} (${_fmtCpBytes((patched['output_size'] as num?)?.toInt() ?? 0)})',
+                style: tt.bodySmall?.copyWith(fontFamily: 'monospace'),
+              ),
+              if ((patched['sha256'] ?? '').toString().isNotEmpty)
+                Text(
+                  'API: ${patched['api_url']} · SHA256: ${patched['sha256'].toString().substring(0, 12)}…',
+                  style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+                ),
+            ],
+            if (lastErr.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                lastErr,
+                style: tt.bodySmall?.copyWith(color: cs.error),
+              ),
+            ],
+            if (isUploading) ...[
+              const SizedBox(height: 8),
+              LinearProgressIndicator(value: _cpUploadProgress > 0 ? _cpUploadProgress : null),
+              const SizedBox(height: 4),
+              Text(
+                '${(_cpUploadProgress * 100).toStringAsFixed(0)}%',
+                style: tt.labelSmall,
+              ),
+            ] else if (patching) ...[
+              const SizedBox(height: 8),
+              const LinearProgressIndicator(),
+            ],
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: (_cpBusy || _cpUploadingPlatform != null)
+                      ? null
+                      : () async {
+                          final okMsg = context.tr('settings_cp_upload_ok');
+                          final failMsg = context.tr('common_op_failed');
+                          setState(() {
+                            _cpUploadingPlatform = platform;
+                            _cpUploadProgress = 0;
+                          });
+                          final res = await widget.bridge.uploadClientPackage(
+                            platform,
+                            onProgress: (sent, total) {
+                              if (!mounted || total <= 0) return;
+                              setState(() => _cpUploadProgress = sent / total);
+                            },
+                          );
+                          if (!mounted) return;
+                          setState(() {
+                            _cpUploadingPlatform = null;
+                            _cpUploadProgress = 0;
+                          });
+                          if (res != null && res['ok'] == true) {
+                            setState(() => _cpStatus = res);
+                            _snack(okMsg);
+                          } else if (res != null) {
+                            _snack((res['error'] ?? failMsg).toString());
+                          }
+                        },
+                  icon: const Icon(Icons.upload_file_outlined, size: 16),
+                  label: Text(context.tr('settings_cp_upload')),
+                ),
+                OutlinedButton.icon(
+                  onPressed: (_cpBusy || src == null || patching)
+                      ? null
+                      : () async {
+                          final startedMsg = context.tr('settings_cp_patch_started');
+                          setState(() => _cpBusy = true);
+                          final res = await widget.bridge.triggerClientPatch(
+                            platform: platform,
+                            force: true,
+                          );
+                          if (!mounted) return;
+                          setState(() {
+                            _cpBusy = false;
+                            if (res != null) _cpStatus = res;
+                          });
+                          _snack(startedMsg);
+                        },
+                  icon: const Icon(Icons.build_circle_outlined, size: 16),
+                  label: Text(context.tr('settings_cp_repatch')),
+                ),
+                if (ready)
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      final dlUrl = (info['download_url'] ?? '/_player/public/clients/$platform').toString();
+                      widget.bridge.openDownloadUrl('${widget.bridge.baseUrl}$dlUrl');
+                    },
+                    icon: const Icon(Icons.download_outlined, size: 16),
+                    label: Text(context.tr('settings_cp_download')),
+                  ),
+                if (src != null || ready)
+                  TextButton.icon(
+                    onPressed: _cpBusy
+                        ? null
+                        : () async {
+                            final deletedMsg = context.tr('settings_cp_deleted');
+                            setState(() => _cpBusy = true);
+                            final ok = await widget.bridge.deleteClientPackage(platform);
+                            if (!mounted) return;
+                            setState(() => _cpBusy = false);
+                            if (ok) {
+                              await _refreshClientPackages();
+                              _snack(deletedMsg);
+                            }
+                          },
+                    icon: Icon(Icons.delete_outline, size: 16, color: cs.error),
+                    label: Text(
+                      context.tr('settings_cp_delete'),
+                      style: TextStyle(color: cs.error),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    return ExpansionTile(
+      initiallyExpanded: false,
+      shape: const Border(),
+      collapsedShape: const Border(),
+      tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      title: _buildExpansionHeader(
+        context,
+        icon: Icons.install_mobile_outlined,
+        title: context.tr('settings_cp_header'),
+        badge: _cpEnabled ? 'ON' : 'OFF',
+        active: _cpEnabled,
+      ),
+      childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+      children: [
+        _m3eSwitchGroup(context, [
+          _m3eSwitchItem(
+            icon: Icons.install_mobile_outlined,
+            title: context.tr('settings_cp_enable'),
+            value: _cpEnabled,
+            onChanged: (v) => setState(() => _cpEnabled = v),
+          ),
+          _m3eSwitchItem(
+            icon: Icons.autorenew_outlined,
+            title: context.tr('settings_cp_auto_start'),
+            value: _cpAutoStart,
+            onChanged: (v) => setState(() => _cpAutoStart = v),
+          ),
+          _m3eSwitchItem(
+            icon: Icons.lock_outline,
+            title: context.tr('settings_cp_require_login'),
+            value: _cpRequireLogin,
+            onChanged: (v) => setState(() => _cpRequireLogin = v),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        ResponsiveFormRow(
+          mobileColumns: 1,
+          children: [
+            TextField(
+              controller: _cpApiUrlCtrl,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_cp_api_url'),
+                hintText: resolvedApi.isNotEmpty ? resolvedApi : 'https://sirius.example.com',
+                prefixIcon: const Icon(Icons.link_outlined, size: 20),
+              ),
+            ),
+            TextField(
+              controller: _cpSupportUrlCtrl,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_cp_support_url'),
+                hintText: 'https://sirius.example.com',
+                prefixIcon: const Icon(Icons.support_agent_outlined, size: 20),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        ResponsiveFormRow(
+          mobileColumns: 1,
+          children: [
+            TextField(
+              controller: _cpOriginalsDirCtrl,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_cp_originals_dir'),
+                hintText: (_cpStatus?['originals_dir'] ?? '').toString(),
+                prefixIcon: const Icon(Icons.folder_outlined, size: 20),
+              ),
+            ),
+            TextField(
+              controller: _cpPrefixCtrl,
+              decoration: InputDecoration(
+                labelText: context.tr('settings_cp_prefix'),
+                hintText: 'Sirius',
+                prefixIcon: const Icon(Icons.drive_file_rename_outline, size: 20),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                resolvedApi.isNotEmpty ? 'Target API: $resolvedApi' : '',
+                style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _refreshClientPackages,
+              icon: const Icon(Icons.refresh, size: 16),
+              label: Text(context.tr('common_refresh')),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        ResponsiveFormRow(
+          mobileColumns: 1,
+          children: [
+            buildPlatformCard('android', 'Android (XAPK / APK)', Icons.android_rounded, androidInfo),
+            buildPlatformCard('ios', 'iOS (IPA)', Icons.apple_rounded, iosInfo),
+          ],
+        ),
+      ],
+    );
+  }
+
   Widget _buildSensitiveWordsTile(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final stats = (_swData?['stats'] as Map<String, dynamic>?) ?? {};
@@ -1419,6 +1784,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
           .where((e) => e.isNotEmpty)
           .toList();
       cfg['turnstile'] = ts;
+
+      cfg['public_api_url'] = _publicApiUrlCtrl.text.trim();
+      cfg['public_realtime_url'] = _publicRtUrlCtrl.text.trim();
+
+      final cp = Map<String, dynamic>.from(_ensureMap(cfg, 'client_patcher'));
+      cp['enabled'] = _cpEnabled;
+      cp['auto_patch_on_start'] = _cpAutoStart;
+      cp['require_login_to_download'] = _cpRequireLogin;
+      cp['api_endpoint_url'] = _cpApiUrlCtrl.text.trim();
+      cp['support_url'] = _cpSupportUrlCtrl.text.trim();
+      cp['originals_dir'] = _cpOriginalsDirCtrl.text.trim();
+      cp['download_filename_prefix'] =
+          _cpPrefixCtrl.text.trim().isEmpty ? 'Sirius' : _cpPrefixCtrl.text.trim();
+      cfg['client_patcher'] = cp;
     }
 
     if (!kIsWeb) {
@@ -1452,7 +1831,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final nextLogo = (savedPortal['site_logo_url'] ?? '').toString();
         widget.onBrandChanged?.call(nextTitle, nextLogo);
         storage.updateBrowserBrand(title: nextTitle, faviconUrl: nextLogo);
-        await _refreshSensitiveWords();
+        await Future.wait([
+          _refreshSensitiveWords(),
+          _refreshClientPackages(),
+        ]);
       }
     }
     if (!mounted) return;
@@ -1480,6 +1862,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final secondaryTiles = <Widget>[
       _buildDatabaseTile(context),
+      if (kIsWeb) _buildClientPatcherTile(context),
       if (kIsWeb) _buildEmailVerificationTile(context),
       if (kIsWeb) _buildTurnstileTile(context),
       if (!kIsWeb)
@@ -1657,7 +2040,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   final bit = 1 << (scope - 1);
                   final selected = (_fmMask & bit) != 0;
                   return FilterChip(
-                    label: Text(context.tr('fm_scope_$scope'), style: const TextStyle(fontSize: 12)),
+                    showCheckmark: false,
+                    avatar: Icon(
+                      selected ? Icons.block : Icons.check_circle_outline,
+                      size: 16,
+                      color: selected ? cs.onErrorContainer : cs.onSurfaceVariant,
+                    ),
+                    selectedColor: cs.errorContainer,
+                    side: selected ? BorderSide(color: cs.error.withValues(alpha: 0.45)) : null,
+                    label: Text(
+                      context.tr('fm_scope_$scope'),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: selected ? cs.onErrorContainer : null,
+                        decoration: selected ? TextDecoration.lineThrough : null,
+                      ),
+                    ),
                     selected: selected,
                     onSelected: (v) {
                       setState(() {
@@ -2100,6 +2498,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
+                  if (kIsWeb) ...[
+                    ResponsiveFormRow(
+                      mobileColumns: 1,
+                      children: [
+                        TextField(
+                          controller: _publicApiUrlCtrl,
+                          decoration: InputDecoration(
+                            labelText: context.tr('settings_public_api_url'),
+                            hintText: 'https://sirius.example.com',
+                            prefixIcon: const Icon(Icons.api_outlined, size: 20),
+                          ),
+                        ),
+                        TextField(
+                          controller: _publicRtUrlCtrl,
+                          decoration: InputDecoration(
+                            labelText: context.tr('settings_public_rt_url'),
+                            hintText: 'https://rt.sirius.example.com:8443',
+                            prefixIcon: const Icon(Icons.bolt, size: 20),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   ResponsiveFormRow(
                     mobileColumns: 1,
                     children: [
@@ -2122,6 +2544,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
+                  if (kIsWeb) ...[
+                    ResponsiveFormRow(
+                      mobileColumns: 1,
+                      children: [
+                        TextField(
+                          controller: _publicApiUrlCtrl,
+                          decoration: InputDecoration(
+                            labelText: context.tr('settings_public_api_url'),
+                            hintText: 'https://sirius.example.com',
+                            prefixIcon: const Icon(Icons.api_outlined, size: 20),
+                          ),
+                        ),
+                        TextField(
+                          controller: _publicRtUrlCtrl,
+                          decoration: InputDecoration(
+                            labelText: context.tr('settings_public_rt_url'),
+                            hintText: 'https://rt.sirius.example.com:8443',
+                            prefixIcon: const Icon(Icons.bolt, size: 20),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   ResponsiveFormRow(
                     mobileColumns: 1,
                     children: [
@@ -2142,6 +2588,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
+                  if (kIsWeb) ...[
+                    ResponsiveFormRow(
+                      mobileColumns: 1,
+                      children: [
+                        TextField(
+                          controller: _publicApiUrlCtrl,
+                          decoration: InputDecoration(
+                            labelText: context.tr('settings_public_api_url'),
+                            hintText: 'https://sirius.example.com',
+                            prefixIcon: const Icon(Icons.api_outlined, size: 20),
+                          ),
+                        ),
+                        TextField(
+                          controller: _publicRtUrlCtrl,
+                          decoration: InputDecoration(
+                            labelText: context.tr('settings_public_rt_url'),
+                            hintText: 'https://rt.sirius.example.com:8443',
+                            prefixIcon: const Icon(Icons.bolt, size: 20),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   ResponsiveFormRow(
                     mobileColumns: 1,
                     children: [
@@ -2163,6 +2633,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
+                  if (kIsWeb) ...[
+                    ResponsiveFormRow(
+                      mobileColumns: 1,
+                      children: [
+                        TextField(
+                          controller: _publicApiUrlCtrl,
+                          decoration: InputDecoration(
+                            labelText: context.tr('settings_public_api_url'),
+                            hintText: 'https://sirius.example.com',
+                            prefixIcon: const Icon(Icons.api_outlined, size: 20),
+                          ),
+                        ),
+                        TextField(
+                          controller: _publicRtUrlCtrl,
+                          decoration: InputDecoration(
+                            labelText: context.tr('settings_public_rt_url'),
+                            hintText: 'https://rt.sirius.example.com:8443',
+                            prefixIcon: const Icon(Icons.bolt, size: 20),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   ResponsiveFormRow(
                     mobileColumns: 1,
                     children: [
@@ -2184,6 +2678,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
+                  if (kIsWeb) ...[
+                    ResponsiveFormRow(
+                      mobileColumns: 1,
+                      children: [
+                        TextField(
+                          controller: _publicApiUrlCtrl,
+                          decoration: InputDecoration(
+                            labelText: context.tr('settings_public_api_url'),
+                            hintText: 'https://sirius.example.com',
+                            prefixIcon: const Icon(Icons.api_outlined, size: 20),
+                          ),
+                        ),
+                        TextField(
+                          controller: _publicRtUrlCtrl,
+                          decoration: InputDecoration(
+                            labelText: context.tr('settings_public_rt_url'),
+                            hintText: 'https://rt.sirius.example.com:8443',
+                            prefixIcon: const Icon(Icons.bolt, size: 20),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   ResponsiveFormRow(
                     mobileColumns: 2,
                     children: [

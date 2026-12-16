@@ -364,6 +364,36 @@ impl Default for EmailVerificationConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct ClientPatcherConfig {
+    pub enabled: bool,
+    pub auto_patch_on_start: bool,
+    pub originals_dir: String,
+    pub api_endpoint_url: String,
+    pub support_url: String,
+    pub android_source_file: String,
+    pub ios_source_file: String,
+    pub download_filename_prefix: String,
+    pub require_login_to_download: bool,
+}
+
+impl Default for ClientPatcherConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_patch_on_start: true,
+            originals_dir: String::new(),
+            api_endpoint_url: String::new(),
+            support_url: String::new(),
+            android_source_file: String::new(),
+            ios_source_file: String::new(),
+            download_filename_prefix: "Sirius".to_string(),
+            require_login_to_download: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TurnstileConfig {
     pub enabled: bool,
     pub site_key: String,
@@ -505,6 +535,15 @@ pub struct AppConfig {
     /// Optional public CDN base URL returned in /api/Environment `static_content_url`
     #[serde(default)]
     pub public_static_content_url: String,
+    /// Optional public API base URL returned in /api/Environment and used by client patcher
+    #[serde(default)]
+    pub public_api_url: String,
+    /// Optional public Realtime server URL returned in /api/Environment
+    #[serde(default)]
+    pub public_realtime_url: String,
+    /// Automatic client APK/IPA patcher & download distribution settings
+    #[serde(default)]
+    pub client_patcher: ClientPatcherConfig,
     /// Disable ZIP streaming index & catalogs (recommended for server deployments with unpacked storage)
     #[serde(default)]
     pub disable_zip_streaming: bool,
@@ -677,6 +716,9 @@ impl AppConfig {
             local_assets_dir: String::new(),
             public_asset_url: String::new(),
             public_static_content_url: String::new(),
+            public_api_url: String::new(),
+            public_realtime_url: String::new(),
+            client_patcher: ClientPatcherConfig::default(),
             disable_zip_streaming: false,
             webdav_assets: WebDavAssetConfig::default(),
             s3_assets: S3AssetConfig::default(),
@@ -757,6 +799,23 @@ impl AppConfig {
 
     pub fn image_cache_dir(&self) -> PathBuf {
         Path::new(&self.data_dir).join("image_cache")
+    }
+
+    pub fn clients_dir(&self) -> PathBuf {
+        Path::new(&self.data_dir).join("clients")
+    }
+
+    pub fn clients_originals_dir(&self) -> PathBuf {
+        let custom = self.client_patcher.originals_dir.trim();
+        if custom.is_empty() {
+            self.clients_dir().join("originals")
+        } else {
+            PathBuf::from(custom)
+        }
+    }
+
+    pub fn clients_patched_dir(&self) -> PathBuf {
+        self.clients_dir().join("patched")
     }
 
     pub fn resolved_web_dir(&self) -> Option<PathBuf> {

@@ -50,6 +50,9 @@ services:
       # SOD_S3_PUBLIC_URL: ""
       # 若需启用 ZIP 流式索引同步，请同时将 SOD_ENABLE_ZIP_STREAMING 设为 "true"：
       # SOD_SYNC_ON_START: "true"
+      # 客户端自动 Patch 与分发（将原包 .xapk/.apk/.ipa 放入 /data/clients/originals 或指定目录）：
+      # SOD_CLIENT_PACKAGES_DIR: "/data/clients/originals"
+      # SOD_PUBLIC_API_URL: "https://sirius.example.com"
 
   mysql:
     image: mysql:8.4

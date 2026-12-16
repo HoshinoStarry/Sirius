@@ -792,7 +792,11 @@ async fn admin_set_config(
                 }
             } else if matches!(
                 k.as_str(),
-                "player_portal" | "remote_forward" | "constants" | "sensitive_word_filter"
+                "player_portal"
+                    | "remote_forward"
+                    | "constants"
+                    | "sensitive_word_filter"
+                    | "client_patcher"
             ) {
                 if let Some(dst) = base_map.get_mut(k.as_str()) {
                     merge_json_object(dst, v, None);
@@ -831,6 +835,28 @@ async fn admin_set_config(
             .into_response();
     }
     *st.config.write().await = new_cfg.clone();
+    if new_cfg.client_patcher.enabled
+        && (new_cfg.client_patcher.enabled != old_cfg.client_patcher.enabled
+            || new_cfg.client_patcher.api_endpoint_url != old_cfg.client_patcher.api_endpoint_url
+            || new_cfg.client_patcher.support_url != old_cfg.client_patcher.support_url
+            || new_cfg.client_patcher.originals_dir != old_cfg.client_patcher.originals_dir
+            || new_cfg.client_patcher.android_source_file
+                != old_cfg.client_patcher.android_source_file
+            || new_cfg.client_patcher.ios_source_file != old_cfg.client_patcher.ios_source_file
+            || new_cfg.client_patcher.download_filename_prefix
+                != old_cfg.client_patcher.download_filename_prefix
+            || new_cfg.public_api_url != old_cfg.public_api_url
+            || new_cfg.player_portal.public_portal_url != old_cfg.player_portal.public_portal_url
+            || new_cfg.lan_ip_override != old_cfg.lan_ip_override
+            || new_cfg.lan_https_port != old_cfg.lan_https_port)
+    {
+        st.client_patcher.spawn_auto_patch(
+            st.config.clone(),
+            st.logs.clone(),
+            None,
+            false,
+        );
+    }
     {
         let new_filter =
             crate::server::helpers::sensitive_words::SensitiveWordFilter::from_config(&new_cfg);

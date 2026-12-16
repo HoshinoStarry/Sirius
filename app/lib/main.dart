@@ -25,14 +25,18 @@ class SodMobileApp extends StatefulWidget {
   final bool? initialIsAdmin;
   final int? initialPortalTab;
   final bool openShopOnLaunch;
+  final bool openDownloadOnLaunch;
   final AppLang? initialLang;
+  final String? initialEmailLoginToken;
 
   const SodMobileApp({
     super.key,
     this.initialIsAdmin,
     this.initialPortalTab,
     this.openShopOnLaunch = false,
+    this.openDownloadOnLaunch = false,
     this.initialLang,
+    this.initialEmailLoginToken,
   });
 
   @override
@@ -43,6 +47,8 @@ class _SodMobileAppState extends State<SodMobileApp> {
   late bool _isAdmin;
   late int _portalInitialTab;
   late bool _openShopOnLaunch;
+  late bool _openDownloadOnLaunch;
+  String? _initialEmailLoginToken;
   int? _adminInitialTab;
   int? _adminContentTab;
   late final AppLocaleController _localeCtrl;
@@ -53,19 +59,33 @@ class _SodMobileAppState extends State<SodMobileApp> {
     super.initState();
     _localeCtrl = AppLocaleController(initialLang: widget.initialLang);
     _themeCtrl = AppThemeController();
+    final explicitEmailTok = widget.initialEmailLoginToken?.trim();
+    if (explicitEmailTok != null && explicitEmailTok.isNotEmpty) {
+      _initialEmailLoginToken = explicitEmailTok;
+    } else if (kIsWeb) {
+      final qTok = Uri.base.queryParameters['email_login']?.trim();
+      if (qTok != null && qTok.isNotEmpty) {
+        _initialEmailLoginToken = qTok;
+      }
+    }
     if (widget.initialIsAdmin != null) {
       _isAdmin = widget.initialIsAdmin!;
       _portalInitialTab = widget.initialPortalTab ?? 0;
       _openShopOnLaunch = widget.openShopOnLaunch;
+      _openDownloadOnLaunch = widget.openDownloadOnLaunch;
     } else if (kIsWeb) {
       final path = Uri.base.path;
       _isAdmin = path.startsWith('/admin');
       _openShopOnLaunch = widget.openShopOnLaunch || path.startsWith('/web-shop');
+      _openDownloadOnLaunch = widget.openDownloadOnLaunch ||
+          path.startsWith('/download') ||
+          path.startsWith('/clients');
       _portalInitialTab = widget.initialPortalTab ?? 0;
     } else {
       _isAdmin = true;
       _portalInitialTab = widget.initialPortalTab ?? 0;
       _openShopOnLaunch = widget.openShopOnLaunch;
+      _openDownloadOnLaunch = widget.openDownloadOnLaunch;
     }
   }
 
@@ -123,6 +143,8 @@ class _SodMobileAppState extends State<SodMobileApp> {
                   : PlayerPortalShell(
                       initialTab: _portalInitialTab,
                       openShopOnLaunch: _openShopOnLaunch,
+                      openDownloadOnLaunch: _openDownloadOnLaunch,
+                      initialEmailLoginToken: _initialEmailLoginToken,
                       onOpenAdmin: ({int? adminTab, int? contentTab}) {
                         setState(() {
                           _isAdmin = true;

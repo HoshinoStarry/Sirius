@@ -1367,4 +1367,37 @@ class SodBridge {
 
   Future<Map<String, dynamic>?> setWebUserEmail(int webUserId, String email) =>
       _postJson('/_sod/web-users/$webUserId/email', {'email': email.trim()});
+
+  // ---- Client Patcher & Distribution ----
+
+  Future<Map<String, dynamic>?> fetchClientPackagesStatus() =>
+      _getJson('/_sod/client-packages');
+
+  Future<Map<String, dynamic>?> triggerClientPatch({
+    String platform = 'all',
+    bool force = true,
+    bool sync = false,
+  }) =>
+      _postJson('/_sod/client-packages/patch', {
+        'platform': platform,
+        'force': force,
+        'sync': sync,
+      });
+
+  Future<bool> deleteClientPackage(String platform) =>
+      _deletePath('/_sod/client-packages/$platform');
+
+  Future<Map<String, dynamic>?> uploadClientPackage(
+    String platform, {
+    void Function(int sent, int total)? onProgress,
+  }) async {
+    if (!kIsWeb) return null;
+    final accept = platform == 'android' ? '.xapk,.apk' : '.ipa';
+    return web_file.pickAndUploadWebFile(
+      url: '$baseUrl/_sod/client-packages/upload?platform=$platform',
+      headers: _headers(),
+      accept: accept,
+      onProgress: onProgress,
+    );
+  }
 }

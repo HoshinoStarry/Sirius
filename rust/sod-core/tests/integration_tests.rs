@@ -7954,3 +7954,191 @@ fn custom_chart_whole_song_push_and_download_disabled() {
     engine.stop_server();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn email_login_direct_button_link_and_single_use_code() {
+    use axum::{extract::State, routing::post, Json, Router};
+    use std::sync::Mutex;
+
+    let dir = temp_dir("email_login_direct_button");
+    let captured: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_hook = captured.clone();
+
+    let rt_tmp = tokio::runtime::Runtime::new().unwrap();
+    let hook_url = rt_tmp.block_on(async move {
+        let app = Router::new()
+            .route(
+                "/hook",
+                post(
+                    |State(store): State<Arc<Mutex<Vec<serde_json::Value>>>>,
+                     Json(body): Json<serde_json::Value>| async move {
+                        store.lock().unwrap().push(body);
+                        Json(serde_json::json!({ "ok": true }))
+                    },
+                ),
+            )
+            .with_state(captured_hook);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{addr}/hook")
+    });
+
+    let mut cfg = AppConfig::default_with_data_dir(&dir);
+    cfg.asset_sources.clear();
+    cfg.http_port = 0;
+    cfg.https_port = 0;
+    cfg.realtime_port = 0;
+    cfg.lan_enabled = false;
+    cfg.player_portal.public_portal_url = "https://portal.example.com".to_string();
+    cfg.email_verification.enabled = true;
+    cfg.email_verification.require_on_register = false;
+    cfg.email_verification.provider = "http_webhook".to_string();
+    cfg.email_verification.http_endpoint = hook_url;
+    cfg.email_verification.from_email = "noreply@example.com".to_string();
+    cfg.email_verification.resend_cooldown_seconds = 10;
+
+    let engine = SodEngine::init_with_config(cfg).unwrap();
+    let (http_p, _, _) = engine.start_server().unwrap();
+    let base = format!("http://127.0.0.1:{http_p}");
+
+    engine.rt.block_on(async {
+        let client = reqwest::Client::new();
+        let (wid1, _) = register_web_portal_user(&client, &base, "mail_user1", "pass1234").await;
+        let (wid2, _) = register_web_portal_user(&client, &base, "mail_user2", "pass1234").await;
+
+        let now_us = chrono::Utc::now().timestamp_micros();
+        engine
+            .state
+            .db
+            .update_web_user_email(wid1, "user1@gmail.com", "user1@gmail.com", now_us, now_us)
+            .unwrap();
+        engine
+            .state
+            .db
+            .update_web_user_email(wid2, "user2@qq.com", "user2@qq.com", now_us, now_us)
+            .unwrap();
+
+        // 1) User 1 sends login email -> verify payload includes direct login button & code
+        let send1 = client
+            .post(format!("{base}/_player/auth/send-email-code"))
+            .json(&serde_json::json!({
+                "email": "user1@gmail.com",
+                "purpose": "login"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(send1.status(), 200);
+
+        let mail1 = {
+            let guard = captured.lock().unwrap();
+            assert_eq!(guard.len(), 1);
+            guard[0].clone()
+        };
+        let login_url1 = mail1["login_url"].as_str().unwrap();
+        let code1 = mail1["code"].as_str().unwrap();
+        let html1 = mail1["html"].as_str().unwrap();
+        let text1 = mail1["text"].as_str().unwrap();
+        assert!(login_url1.starts_with("https://portal.example.com/?email_login="));
+        assert!(html1.contains(&format!("<a href=\"{login_url1}\"")));
+        assert!(html1.contains(code1));
+        assert!(text1.contains(login_url1));
+        assert!(text1.contains(code1));
+
+        let parsed1 = reqwest::Url::parse(login_url1).unwrap();
+        let login_token1 = parsed1
+            .query_pairs()
+            .find(|(k, _)| k == "email_login")
+            .map(|(_, v)| v.to_string())
+            .unwrap();
+
+        // Direct login via login_token succeeds
+        let login1 = client
+            .post(format!("{base}/_player/auth/login-email"))
+            .json(&serde_json::json!({ "login_token": login_token1 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login1.status(), 200);
+        let login1_json: serde_json::Value = login1.json().await.unwrap();
+        assert_eq!(login1_json["ok"], true);
+        assert!(!login1_json["token"].as_str().unwrap().is_empty());
+        assert_eq!(login1_json["web_user"]["web_user_id"].as_i64(), Some(wid1));
+
+        // Replaying the same login_token fails
+        let replay1 = client
+            .post(format!("{base}/_player/auth/login-email"))
+            .json(&serde_json::json!({ "login_token": login_token1 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replay1.status(), 400);
+
+        // Using the 6-digit code from the same email also fails (already consumed)
+        let code_after_link = client
+            .post(format!("{base}/_player/auth/login-email"))
+            .json(&serde_json::json!({
+                "email": "user1@gmail.com",
+                "email_code": code1
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(code_after_link.status(), 400);
+
+        // 2) User 2 logs in with the 6-digit code -> login_token from same email becomes invalid
+        let send2 = client
+            .post(format!("{base}/_player/auth/send-email-code"))
+            .json(&serde_json::json!({
+                "email": "user2@qq.com",
+                "purpose": "login"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(send2.status(), 200);
+
+        let mail2 = {
+            let guard = captured.lock().unwrap();
+            assert_eq!(guard.len(), 2);
+            guard[1].clone()
+        };
+        let login_url2 = mail2["login_url"].as_str().unwrap();
+        let code2 = mail2["code"].as_str().unwrap();
+        let parsed2 = reqwest::Url::parse(login_url2).unwrap();
+        let login_token2 = parsed2
+            .query_pairs()
+            .find(|(k, _)| k == "email_login")
+            .map(|(_, v)| v.to_string())
+            .unwrap();
+
+        let login2 = client
+            .post(format!("{base}/_player/auth/login-email"))
+            .json(&serde_json::json!({
+                "email": "user2@qq.com",
+                "email_code": code2
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login2.status(), 200);
+        let login2_json: serde_json::Value = login2.json().await.unwrap();
+        assert_eq!(login2_json["ok"], true);
+        assert_eq!(login2_json["web_user"]["web_user_id"].as_i64(), Some(wid2));
+
+        let link_after_code = client
+            .post(format!("{base}/_player/auth/login-email"))
+            .json(&serde_json::json!({ "login_token": login_token2 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(link_after_code.status(), 400);
+    });
+
+    engine.stop_server();
+    drop(rt_tmp);
+    let _ = std::fs::remove_dir_all(&dir);
+}

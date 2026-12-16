@@ -5,11 +5,12 @@ use crate::server::content_admin::{
     ChartDifficultyInput,
 };
 use crate::server::helpers::email_auth::{
-    generate_6digit_code, hash_email_code, normalize_and_validate_email, send_verification_email,
-    verify_turnstile_token,
+    build_email_login_url, create_email_login_token, generate_6digit_code, hash_email_code,
+    normalize_and_validate_email, resolve_portal_base_url, send_verification_email,
+    verify_email_login_token, verify_turnstile_token,
 };
 use crate::server::helpers::auth::{
-    current_web_user_id, ensure_takeover_totp_secret, generate_takeover_totp_at,
+    current_web_user_id, decode_web_jwt, ensure_takeover_totp_secret, generate_takeover_totp_at,
     has_effective_static_takeover_password, list_user_devices, make_web_jwt, register_account,
     rename_user_device, revoke_all_user_devices, revoke_guest_takeover_password,
     revoke_user_device, verify_static_takeover_password, verify_takeover_totp,
@@ -64,6 +65,8 @@ pub fn router(state: AppState) -> Router {
             "/_player/public/certs/sod.mobileconfig",
             get(public_download_mobileconfig),
         )
+        .route("/_player/public/clients", get(public_clients_list))
+        .route("/_player/public/clients/:platform", get(public_download_client))
         .route("/_player/public/leaderboards", get(public_leaderboards))
         .route("/_player/public/multilive/rooms", get(public_multilive_rooms))
         .route("/_player/public/charts", get(public_charts))
@@ -220,7 +223,10 @@ async fn portal_cors_and_gate(
     }
 
     let path = req.uri().path();
-    if path != "/_player/public/info" && !path.starts_with("/_player/assets/") {
+    if path != "/_player/public/info"
+        && !path.starts_with("/_player/assets/")
+        && !path.starts_with("/_player/public/clients")
+    {
         let enabled = st.config.read().await.player_portal.enabled;
         if !enabled {
             let mut resp = (
@@ -454,6 +460,8 @@ async fn public_info(State(st): State<AppState>) -> Json<JsonValue> {
         detect_lan_ipv4().to_string()
     };
 
+    let client_downloads = st.client_patcher.public_clients_json(&cfg).await;
+
     Json(json!({
         "ok": true,
         "server_version": cfg.server_version,
@@ -465,6 +473,7 @@ async fn public_info(State(st): State<AppState>) -> Json<JsonValue> {
         "active_gachas": active_gachas,
         "require_web_takeover_login": cfg.require_web_takeover_login,
         "portal": cfg.player_portal,
+        "client_downloads": client_downloads,
         "lan_dns_port": cfg.lan_dns_port,
         "http_port": if cfg.lan_enabled { cfg.lan_http_port } else { cfg.http_port },
         "https_port": if cfg.lan_enabled { cfg.lan_https_port } else { cfg.https_port },
@@ -539,6 +548,161 @@ async fn public_download_mobileconfig(State(st): State<AppState>) -> Response {
         HeaderValue::from_static("attachment; filename=\"sod-root-ca.mobileconfig\""),
     );
     (StatusCode::OK, headers, xml).into_response()
+}
+
+async fn public_clients_list(State(st): State<AppState>) -> Json<JsonValue> {
+    let cfg = st.config.read().await.clone();
+    Json(st.client_patcher.public_clients_json(&cfg).await)
+}
+
+#[derive(Deserialize)]
+struct ClientDownloadQuery {
+    token: Option<String>,
+}
+
+fn parse_http_byte_range(raw: &str, total: u64) -> Result<(u64, u64), ()> {
+    if total == 0 {
+        return Err(());
+    }
+    let spec = raw.trim().strip_prefix("bytes=").ok_or(())?.trim();
+    if spec.contains(',') {
+        return Err(());
+    }
+    let (s_part, e_part) = spec.split_once('-').ok_or(())?;
+    let s_part = s_part.trim();
+    let e_part = e_part.trim();
+    if s_part.is_empty() {
+        let suffix: u64 = e_part.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = total.saturating_sub(suffix);
+        Ok((start, total - 1))
+    } else {
+        let start: u64 = s_part.parse().map_err(|_| ())?;
+        if start >= total {
+            return Err(());
+        }
+        let end = if e_part.is_empty() {
+            total - 1
+        } else {
+            let parsed: u64 = e_part.parse().map_err(|_| ())?;
+            if parsed < start {
+                return Err(());
+            }
+            parsed.min(total - 1)
+        };
+        Ok((start, end))
+    }
+}
+
+async fn public_download_client(
+    State(st): State<AppState>,
+    Path(platform): Path<String>,
+    Query(q): Query<ClientDownloadQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let plat = platform.trim().to_ascii_lowercase();
+    if plat != "android" && plat != "ios" {
+        return err_resp(StatusCode::NOT_FOUND, "unknown client platform");
+    }
+
+    let cfg = st.config.read().await.clone();
+    if !cfg.client_patcher.enabled {
+        return err_resp(StatusCode::NOT_FOUND, "client downloads are disabled");
+    }
+
+    if cfg.client_patcher.require_login_to_download {
+        let authed_via_hdr = current_web_user_id(&headers, &cfg.jwt_secret).is_some();
+        let authed_via_query = q
+            .token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .and_then(|t| decode_web_jwt(t, &cfg.jwt_secret, true))
+            .is_some();
+        if !authed_via_hdr && !authed_via_query {
+            return err_resp(
+                StatusCode::UNAUTHORIZED,
+                "login required to download client package",
+            );
+        }
+    }
+
+    let Some((file_path, meta)) = st.client_patcher.resolve_download_file(&cfg, &plat).await else {
+        return err_resp(StatusCode::NOT_FOUND, "patched client package not ready");
+    };
+
+    let Ok(mut file) = tokio::fs::File::open(&file_path).await else {
+        return err_resp(StatusCode::NOT_FOUND, "patched client file missing");
+    };
+    let Ok(md) = file.metadata().await else {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "failed to stat file");
+    };
+    let total_size = md.len();
+
+    let content_type = if plat == "android" {
+        "application/vnd.android.package-archive"
+    } else {
+        "application/octet-stream"
+    };
+
+    let mut out_headers = HeaderMap::new();
+    out_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    out_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    out_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=60"),
+    );
+    if !meta.sha256.is_empty() {
+        if let Ok(v) = HeaderValue::from_str(&format!("\"{}\"", meta.sha256)) {
+            out_headers.insert(header::ETAG, v);
+        }
+    }
+    let disp = format!("attachment; filename=\"{}\"", meta.output_filename);
+    if let Ok(v) = HeaderValue::from_str(&disp) {
+        out_headers.insert(header::CONTENT_DISPOSITION, v);
+    }
+
+    if let Some(range_hdr) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        let Ok((start, end)) = parse_http_byte_range(range_hdr, total_size) else {
+            let mut h = HeaderMap::new();
+            if let Ok(v) = HeaderValue::from_str(&format!("bytes */{total_size}")) {
+                h.insert(header::CONTENT_RANGE, v);
+            }
+            return (StatusCode::RANGE_NOT_SATISFIABLE, h).into_response();
+        };
+        let len = end - start + 1;
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "seek failed");
+        }
+        let limited = file.take(len);
+        let stream = tokio_util::io::ReaderStream::with_capacity(limited, 64 * 1024);
+        if let Ok(v) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total_size}")) {
+            out_headers.insert(header::CONTENT_RANGE, v);
+        }
+        if let Ok(v) = HeaderValue::from_str(&len.to_string()) {
+            out_headers.insert(header::CONTENT_LENGTH, v);
+        }
+        return (
+            StatusCode::PARTIAL_CONTENT,
+            out_headers,
+            axum::body::Body::from_stream(stream),
+        )
+            .into_response();
+    }
+
+    if let Ok(v) = HeaderValue::from_str(&total_size.to_string()) {
+        out_headers.insert(header::CONTENT_LENGTH, v);
+    }
+    let stream = tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024);
+    (
+        StatusCode::OK,
+        out_headers,
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1670,12 +1834,32 @@ async fn auth_send_email_code(
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
 
+    let login_url = if purpose == "login" {
+        resolve_portal_base_url(
+            &headers,
+            &cfg.player_portal.public_portal_url,
+            &cfg.turnstile.expected_hostnames,
+        )
+        .map(|base| {
+            let token = create_email_login_token(
+                &cfg.jwt_secret,
+                &canon_email,
+                &code_hash,
+                expires_us / 1_000_000,
+            );
+            build_email_login_url(&base, &token)
+        })
+    } else {
+        None
+    };
+
     if let Err(e) = send_verification_email(
         &cfg.email_verification,
         &norm_email,
         &purpose,
         &code,
         &cfg.player_portal.site_title,
+        login_url.as_deref(),
     )
     .await
     {
@@ -2149,8 +2333,12 @@ async fn auth_login(
 
 #[derive(Deserialize)]
 struct LoginEmailReq {
+    #[serde(default)]
     email: String,
+    #[serde(default)]
     email_code: String,
+    #[serde(default)]
+    login_token: String,
 }
 
 async fn auth_login_email(
@@ -2161,25 +2349,47 @@ async fn auth_login_email(
     if !cfg.email_verification.enabled {
         return err_resp(StatusCode::BAD_REQUEST, "email verification is not enabled");
     }
-    let (_, canon_email) =
-        match normalize_and_validate_email(&req.email, &cfg.email_verification.allowed_domains) {
+    let now_us = now_micros();
+    let (canon_email, code_hash, invalid_msg) = if !req.login_token.trim().is_empty() {
+        let claims = match verify_email_login_token(
+            &cfg.jwt_secret,
+            &req.login_token,
+            now_us / 1_000_000,
+        ) {
+            Ok(c) => c,
+            Err(_) => {
+                return err_resp(
+                    StatusCode::BAD_REQUEST,
+                    "invalid or expired email login link",
+                );
+            }
+        };
+        (claims.e, claims.h, "invalid or expired email login link")
+    } else {
+        let (_, canon_email) = match normalize_and_validate_email(
+            &req.email,
+            &cfg.email_verification.allowed_domains,
+        ) {
             Ok(v) => v,
             Err(msg) => return err_resp(StatusCode::BAD_REQUEST, msg),
         };
-    let code_hash = hash_email_code(&cfg.jwt_secret, "login", &canon_email, &req.email_code);
+        let code_hash = hash_email_code(&cfg.jwt_secret, "login", &canon_email, &req.email_code);
+        (
+            canon_email,
+            code_hash,
+            "invalid or expired email verification code",
+        )
+    };
     match st.db.verify_and_consume_email_code(
         "login",
         &canon_email,
         &code_hash,
-        now_micros(),
+        now_us,
         cfg.email_verification.max_verify_attempts.max(1),
     ) {
         Ok(true) => {}
         Ok(false) => {
-            return err_resp(
-                StatusCode::BAD_REQUEST,
-                "invalid or expired email verification code",
-            );
+            return err_resp(StatusCode::BAD_REQUEST, invalid_msg);
         }
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }

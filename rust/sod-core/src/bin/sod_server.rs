@@ -71,6 +71,7 @@ Commands:
   serve              启动服务端与 Flutter Web 管理界面 (默认)
   sync-assets        同步并索引 GitHub Release / 本地 ZIP 资源
   unlock-all-music   对所有现有账号执行一次乐曲全解
+  patch-clients      立即执行 Android XAPK/APK 与 iOS IPA 客户端 Patch
   export-db <PATH>   导出一致化 SQLite 快照文件
   status             打印当前配置与数据库状态 JSON
 
@@ -106,7 +107,16 @@ Options / Env:
   --allow-guest-register   [SOD_ALLOW_GUEST_REGISTER] 允许游戏内游客注册 (默认禁用，强制 Web 引继码+10分钟8位动态密码)
   --sensitive-word-filter <BOOL> [SOD_SENSITIVE_WORD_FILTER] 启用/关闭敏感词过滤 (true/false)
   --sensitive-words-file <PATH>  [SOD_SENSITIVE_WORDS_FILE]  自定义敏感词库 .txt 路径
+  --client-packages-dir <DIR>    [SOD_CLIENT_PACKAGES_DIR]   客户端原包放置目录 (默认 <data_dir>/clients/originals)
+  --public-api-url <URL>         [SOD_PUBLIC_API_URL]        客户端 Patch 与 /api/Environment 对外 API 地址
   --sync-on-start          [SOD_SYNC_ON_START]    启动时自动后台同步 ZIP 索引 (需启用 ZIP 流式)
+
+patch-clients 子命令参数:
+  --api-url <URL>          目标服务端 API 根地址 (默认从 config 探测)
+  --support-url <URL>      目标 Support 页面 URL (可选)
+  --android <PATH>         指定 Android .xapk/.apk 源文件
+  --ios <PATH>             指定 iOS .ipa 源文件
+  --out-dir <DIR>          输出目录 (默认 <data_dir>/clients/patched)
 "
     );
 }
@@ -268,7 +278,21 @@ fn main() -> Result<()> {
     {
         cfg.sensitive_word_filter.extra_words_file = swf;
     }
+    if let Some(cpd) = arg_val(&args, "--client-packages-dir")
+        .or_else(|| env_str("SOD_CLIENT_PACKAGES_DIR"))
+    {
+        cfg.client_patcher.originals_dir = cpd;
+    }
+    if let Some(pau) = arg_val(&args, "--public-api-url")
+        .or_else(|| env_str("SOD_PUBLIC_API_URL"))
+    {
+        cfg.public_api_url = pau;
+    }
     cfg.save()?;
+
+    if cmd == "patch-clients" {
+        return run_patch_clients_cli(&args, &cfg);
+    }
 
     let sync_on_start = !cfg.disable_zip_streaming
         && (args.iter().any(|a| a == "--sync-on-start")
@@ -386,6 +410,72 @@ fn main() -> Result<()> {
             engine.stop_server();
         }
     }
+    Ok(())
+}
+
+fn run_patch_clients_cli(args: &[String], cfg: &AppConfig) -> Result<()> {
+    use sod_core::client_patcher::{
+        apk_signer::ApkSigningKey, patch_android_package, patch_ios_package, ClientPatcherManager,
+    };
+
+    let (default_api, default_support) = ClientPatcherManager::resolve_target_urls(cfg);
+    let api_url = arg_val(args, "--api-url").unwrap_or(default_api);
+    let support_url = arg_val(args, "--support-url").or(default_support);
+    let out_dir = arg_val(args, "--out-dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cfg.clients_patched_dir());
+    std::fs::create_dir_all(&out_dir)?;
+
+    let android_src = arg_val(args, "--android")
+        .map(PathBuf::from)
+        .or_else(|| ClientPatcherManager::detect_source(cfg, "android").map(|s| s.path));
+    let ios_src = arg_val(args, "--ios")
+        .map(PathBuf::from)
+        .or_else(|| ClientPatcherManager::detect_source(cfg, "ios").map(|s| s.path));
+
+    if android_src.is_none() && ios_src.is_none() {
+        anyhow::bail!(
+            "未找到 Android (.xapk/.apk) 或 iOS (.ipa) 源文件 (可通过 --android/--ios 指定或放入 {})",
+            cfg.clients_originals_dir().display()
+        );
+    }
+
+    println!("Target API URL: {api_url}");
+    if let Some(ref sup) = support_url {
+        println!("Target Support URL: {sup}");
+    }
+
+    if let Some(src) = android_src {
+        let key = ApkSigningKey::load_or_generate(&cfg.clients_dir())?;
+        let prefix = cfg.client_patcher.download_filename_prefix.trim();
+        let prefix = if prefix.is_empty() { "Sirius" } else { prefix };
+        let out_path = out_dir.join(format!("{prefix}-patched.apk"));
+        println!("Patching Android: {} -> {} ...", src.display(), out_path.display());
+        let meta = patch_android_package(&src, &out_path, &api_url, support_url.as_deref(), &key)?;
+        println!(
+            "  Android OK: {} ({} B, version={}, sha256={})",
+            out_path.display(),
+            meta.output_size,
+            meta.client_version,
+            meta.sha256
+        );
+    }
+
+    if let Some(src) = ios_src {
+        let prefix = cfg.client_patcher.download_filename_prefix.trim();
+        let prefix = if prefix.is_empty() { "Sirius" } else { prefix };
+        let out_path = out_dir.join(format!("{prefix}-patched.ipa"));
+        println!("Patching iOS: {} -> {} ...", src.display(), out_path.display());
+        let meta = patch_ios_package(&src, &out_path, &api_url, support_url.as_deref())?;
+        println!(
+            "  iOS OK: {} ({} B, version={}, sha256={})",
+            out_path.display(),
+            meta.output_size,
+            meta.client_version,
+            meta.sha256
+        );
+    }
+
     Ok(())
 }
 

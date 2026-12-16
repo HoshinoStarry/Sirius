@@ -10,6 +10,7 @@ import '../ui/credits_page.dart';
 import 'portal_account_settings_page.dart';
 import 'portal_charts_screen.dart';
 import 'portal_community_screen.dart';
+import 'portal_download_page.dart';
 import 'portal_home_screen.dart';
 import 'portal_profile_screen.dart';
 import 'portal_shop_screen.dart';
@@ -17,6 +18,8 @@ import 'portal_shop_screen.dart';
 class PlayerPortalShell extends StatefulWidget {
   final int initialTab;
   final bool openShopOnLaunch;
+  final bool openDownloadOnLaunch;
+  final String? initialEmailLoginToken;
   final PlayerApi? api;
   final void Function({int? adminTab, int? contentTab})? onOpenAdmin;
 
@@ -24,6 +27,8 @@ class PlayerPortalShell extends StatefulWidget {
     super.key,
     this.initialTab = 0,
     this.openShopOnLaunch = false,
+    this.openDownloadOnLaunch = false,
+    this.initialEmailLoginToken,
     this.api,
     this.onOpenAdmin,
   });
@@ -36,6 +41,7 @@ class _PlayerPortalShellState extends State<PlayerPortalShell> {
   late final PlayerApi _api;
   late final bool _ownsApi;
   late int _index;
+  late bool _loggingInByEmailLink;
   String? _lastBrandTitle;
   String? _lastBrandLogo;
 
@@ -45,11 +51,16 @@ class _PlayerPortalShellState extends State<PlayerPortalShell> {
     _ownsApi = widget.api == null;
     _api = widget.api ?? PlayerApi();
     _index = widget.initialTab.clamp(0, 3);
+    _loggingInByEmailLink = (widget.initialEmailLoginToken?.trim().isNotEmpty ?? false);
     _api.addListener(_onApiChanged);
     _bootstrap();
     if (widget.openShopOnLaunch) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _openShopPage();
+      });
+    } else if (widget.openDownloadOnLaunch) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openDownloadPage();
       });
     }
   }
@@ -67,6 +78,29 @@ class _PlayerPortalShellState extends State<PlayerPortalShell> {
 
   Future<void> _bootstrap() async {
     await _api.fetchPublicInfo();
+    final magicToken = widget.initialEmailLoginToken?.trim() ?? '';
+    if (magicToken.isNotEmpty) {
+      if (kIsWeb) {
+        storage.replaceBrowserPath('/');
+      }
+      final res = await _api.loginByEmailToken(loginToken: magicToken);
+      if (!mounted) return;
+      setState(() => _loggingInByEmailLink = false);
+      if (res['ok'] == true) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text(context.tr('portal_email_link_login_ok'))),
+        );
+      } else {
+        if (_api.hasToken) {
+          await _api.fetchMe();
+        }
+        if (!mounted) return;
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text(context.tr('portal_email_link_login_fail'))),
+        );
+      }
+      return;
+    }
     if (_api.hasToken) {
       await _api.fetchMe();
     }
@@ -105,6 +139,17 @@ class _PlayerPortalShellState extends State<PlayerPortalShell> {
             api: _api,
             onOpenLogin: () => showPortalAuthModal(context, _api),
           ),
+        ),
+      ),
+    );
+  }
+
+  void _openDownloadPage() {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PortalClientDownloadPage(
+          api: _api,
+          onOpenLogin: () => showPortalAuthModal(context, _api),
         ),
       ),
     );
@@ -162,6 +207,15 @@ class _PlayerPortalShellState extends State<PlayerPortalShell> {
                       _openSettings();
                     },
                   ),
+                ListTile(
+                  leading: const Icon(Icons.download_rounded, size: 20),
+                  title: Text(ctx.tr('portal_client_dl_page_title')),
+                  trailing: const Icon(Icons.chevron_right, size: 20),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _openDownloadPage();
+                  },
+                ),
                 ListTile(
                   leading: Icon(Icons.palette_outlined, size: 20, color: themeCtrl?.seedColor ?? cs.primary),
                   title: Text(ctx.tr('theme_monet_title')),
@@ -300,7 +354,20 @@ class _PlayerPortalShellState extends State<PlayerPortalShell> {
                     ],
                   ),
                 ),
-              Expanded(child: activeView),
+              Expanded(
+                child: _loggingInByEmailLink
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CircularProgressIndicator(),
+                            const SizedBox(height: 12),
+                            Text(context.tr('portal_email_link_logging_in')),
+                          ],
+                        ),
+                      )
+                    : activeView,
+              ),
             ],
           );
 
@@ -324,6 +391,12 @@ class _PlayerPortalShellState extends State<PlayerPortalShell> {
         actions: isWide
             ? (!_api.isLoggedIn
                 ? [
+                    if (_api.clientDownloads['enabled'] == true)
+                      IconButton(
+                        tooltip: context.tr('portal_client_dl_page_title'),
+                        icon: const Icon(Icons.download_rounded, size: 22),
+                        onPressed: _openDownloadPage,
+                      ),
                     IconButton(
                       tooltip: context.tr('theme_monet_title'),
                       icon: const Icon(Icons.palette_outlined, size: 22),
@@ -348,6 +421,12 @@ class _PlayerPortalShellState extends State<PlayerPortalShell> {
                     const SizedBox(width: 10),
                   ]
                 : [
+                    if (_api.clientDownloads['enabled'] == true)
+                      IconButton(
+                        tooltip: context.tr('portal_client_dl_page_title'),
+                        icon: const Icon(Icons.download_rounded, size: 22),
+                        onPressed: _openDownloadPage,
+                      ),
                     TextButton.icon(
                       style: TextButton.styleFrom(
                         minimumSize: const Size(0, 36),
@@ -386,6 +465,12 @@ class _PlayerPortalShellState extends State<PlayerPortalShell> {
                     const SizedBox(width: 4),
                   ]
                 : [
+                    if (_api.clientDownloads['enabled'] == true)
+                      IconButton(
+                        tooltip: context.tr('portal_client_dl_page_title'),
+                        icon: const Icon(Icons.download_rounded, size: 22),
+                        onPressed: _openDownloadPage,
+                      ),
                     TextButton.icon(
                       style: TextButton.styleFrom(
                         minimumSize: const Size(0, 36),

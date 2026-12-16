@@ -100,6 +100,7 @@ docker compose logs -f
 | `serve` | 启动服务端、玩家门户 `/` 与管理后台 `/admin/`（默认） |
 | `sync-assets` | 同步并索引 GitHub Release / 本地 ZIP 资源 |
 | `unlock-all-music` | 对当前数据库中所有现有游戏账号执行一次乐曲全解 |
+| `patch-clients` | 对 Android `.xapk`/`.apk` 与 iOS `.ipa` 执行客户端 Patch（支持 `--api-url` / `--android` / `--ios` / `--out-dir`） |
 | `export-db <PATH>` | 导出一致化 SQLite 快照文件（仅 SQLite 后端支持） |
 | `status` | 输出当前配置与数据库状态 JSON |
 
@@ -136,6 +137,8 @@ docker compose logs -f
 | `--jwt-secret <SEC>` | `SOD_JWT_SECRET` | 默认开发密钥 | 游戏会话 JWT 与 Web 玩家 JWT 签名密钥（公网部署必改） |
 | `--github-mirror <URL>` | `SOD_GITHUB_MIRROR` | `https://gh-proxy.com/` | 全局 GitHub 镜像前缀（设为空字符串可直连） |
 | `--database-url <URL>` | `SOD_DATABASE_URL` | 空（SQLite） | 数据库连接 URL（`mysql://...` 或 `mysqls://...` 启用 MySQL） |
+| `--client-packages-dir <DIR>` | `SOD_CLIENT_PACKAGES_DIR` | `<data_dir>/clients/originals` | 原始客户端安装包目录（支持 `.xapk` / `.apk` / `.ipa`） |
+| `--public-api-url <URL>` | `SOD_PUBLIC_API_URL` | 自动探测 | 对外 API 根地址（用于客户端 Patch 及直连 `/api/Environment` 返回） |
 | `--sync-on-start` | `SOD_SYNC_ON_START` | `false` | 启动时在后台同步 ZIP 资源索引（需启用 ZIP 流式） |
 
 ---
@@ -166,3 +169,11 @@ flutter build web --release --base-href /
 
 - **`player_portal.chart_viewer_url`**：默认为 `https://teamopensirius.github.io/SiriusChartViewer/`（基于 GPL-3.0-only 的 `TeamOpenSirius/SiriusChartViewer`）；若需离线或内网自托管，可将其指向自托管路径（如 `/chart-viewer/`）。
 - **`criware_converter_cmd`**：可选外部音频转换命令钩子（支持 `{input}`、`{acb}`、`{awb}`、`{music_id}` 占位符）。留空时默认使用内置流程：`ffmpeg` 转 CRI ADX（若环境无 `ffmpeg` 则自动回退至纯 Rust WAV→ADX 编码器）+ 纯 Rust `AFS2` (`.awb`) & CRI `@UTF` (`.acb`) 打包。所有用户投稿谱面与音频**必须经管理员审核通过后**方可向游戏客户端下发。
+
+### 客户端自动 Patch 与分发（Android XAPK/APK & iOS IPA）
+
+- 将原始 `.xapk`/`.apk` 与 `.ipa` 放入 `<data_dir>/clients/originals/`（或在管理后台 `/admin/` → **设置** → **客户端自动 Patch 与分发** 直接流式上传），也可配置 `SOD_CLIENT_PACKAGES_DIR` 与 `SOD_PUBLIC_API_URL`。
+- 服务端启动或配置变更时自动执行纯 Rust Patch：
+  - **Android (`.xapk` / `.apk`)**：自动合并拆分 APK（base + `UnityDataAssetPack` + `config.arm64_v8a`），修改 `sharedassets0.assets` 中的 API 地址，剔除 Play Split 强制校验元数据，按 4 / 16384 字节对齐，并使用持久化 ECDSA P-256 密钥完成 APK Signature Scheme v2 签名。
+  - **iOS (`.ipa`)**：自动修改 `sharedassets0.assets` 中的 API 地址，移除 `SC_Info/` 与主程序 `_CodeSignature/`，生成可直接供 AltStore / SideStore / Sideloadly / TrollStore 侧载安装的 `.ipa`。
+- 玩家可通过玩家门户首页卡片直接下载，或直接访问 `/_player/public/clients/android` 与 `/_player/public/clients/ios`（支持 HTTP `Range` 断点续传）。

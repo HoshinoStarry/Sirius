@@ -611,6 +611,7 @@ class AnnouncementRichBody extends StatelessWidget {
 
 class _PortalHomeScreenState extends State<PortalHomeScreen> {
   Map<String, dynamic>? _mySummary;
+  Map<String, dynamic>? _clientDownloads;
   List<Map<String, dynamic>> _announcements = [];
   bool _loading = true;
   int _catFilter = 0;
@@ -637,22 +638,221 @@ class _PortalHomeScreenState extends State<PortalHomeScreen> {
     final isBound = widget.api.isLoggedIn && widget.api.activeGameUserId != null;
     final results = await Future.wait<dynamic>([
       widget.api.fetchPublicAnnouncements(),
+      widget.api.fetchClientDownloads(),
       if (isBound) widget.api.fetchMySummary(),
     ]);
     if (!mounted) return;
     final ann = (results[0] as List<dynamic>).cast<Map<String, dynamic>>();
+    final dlRaw = results[1] as Map<String, dynamic>;
     Map<String, dynamic>? sum;
-    if (isBound && results.length > 1) {
-      final rawSum = results[1] as Map<String, dynamic>;
+    if (isBound && results.length > 2) {
+      final rawSum = results[2] as Map<String, dynamic>;
       if (rawSum['ok'] == true) {
         sum = rawSum;
       }
     }
     setState(() {
       _announcements = ann;
+      if (dlRaw['ok'] == true) {
+        _clientDownloads = dlRaw;
+      }
       _mySummary = sum;
       _loading = false;
     });
+  }
+
+  String _fmtBytes(int bytes) {
+    if (bytes <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    var v = bytes.toDouble();
+    var idx = 0;
+    while (v >= 1024 && idx < units.length - 1) {
+      v /= 1024;
+      idx++;
+    }
+    return '${v.toStringAsFixed(idx == 0 ? 0 : 1)} ${units[idx]}';
+  }
+
+  Widget? _buildClientDownloadsCard(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final dl = _clientDownloads ?? widget.api.clientDownloads;
+    if (dl['enabled'] != true) return null;
+    final android = (dl['android'] as Map<String, dynamic>?) ?? const {};
+    final ios = (dl['ios'] as Map<String, dynamic>?) ?? const {};
+    final aStatus = (android['status'] ?? 'missing').toString();
+    final iStatus = (ios['status'] ?? 'missing').toString();
+    final showAndroid = aStatus == 'ready' || aStatus == 'patching';
+    final showIos = iStatus == 'ready' || iStatus == 'patching';
+    if (!showAndroid && !showIos) return null;
+
+    final requireLogin = dl['require_login_to_download'] == true;
+    final targetApi = (dl['api_url'] ?? '').toString().trim();
+
+    Widget buildPlatformCard({
+      required String platform,
+      required IconData icon,
+      required String title,
+      required String tip,
+      required Map<String, dynamic> info,
+    }) {
+      final ready = info['ready'] == true;
+      final patching = info['status'] == 'patching';
+      final ver = (info['client_version'] ?? '').toString().trim();
+      final size = (info['size'] as num?)?.toInt() ?? 0;
+      final sha = (info['sha256'] ?? '').toString().trim();
+      final shortSha = sha.length >= 10 ? sha.substring(0, 10) : sha;
+      final fname = (info['filename'] ?? '').toString().trim();
+
+      return Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: cs.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.45)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 20, color: cs.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                if (ver.isNotEmpty)
+                  InlineBadge(
+                    label: 'v$ver',
+                    backgroundColor: cs.primaryContainer,
+                    foregroundColor: cs.onPrimaryContainer,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              tip,
+              style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 10),
+            if (patching) ...[
+              const LinearProgressIndicator(),
+              const SizedBox(height: 6),
+              Text(
+                context.tr('portal_client_dl_patching'),
+                style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+              ),
+            ] else if (ready) ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (fname.isNotEmpty)
+                    Text(
+                      fname,
+                      style: tt.labelSmall?.copyWith(fontFamily: 'monospace'),
+                    ),
+                  if (size > 0)
+                    InlineBadge(
+                      label: _fmtBytes(size),
+                      backgroundColor: cs.surfaceContainerHighest,
+                      foregroundColor: cs.onSurfaceVariant,
+                    ),
+                  if (shortSha.isNotEmpty)
+                    Text(
+                      'SHA256: $shortSha…',
+                      style: tt.labelSmall?.copyWith(
+                        fontFamily: 'monospace',
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              FilledButton.icon(
+                onPressed: () {
+                  if (requireLogin && !widget.api.isLoggedIn) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(context.tr('portal_client_dl_login_required')),
+                      ),
+                    );
+                    widget.onOpenLogin?.call();
+                    return;
+                  }
+                  final base = widget.api.baseUrl;
+                  final path = '$base/_player/public/clients/$platform';
+                  final url = (requireLogin && widget.api.token.isNotEmpty)
+                      ? '$path?token=${Uri.encodeQueryComponent(widget.api.token)}'
+                      : path;
+                  widget.api.openUrl(url);
+                },
+                icon: const Icon(Icons.download_rounded, size: 18),
+                label: Text(context.tr('portal_client_dl_btn')),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    return ExpressiveHeroCard(
+      color: cs.secondaryContainer.withValues(alpha: 0.35),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.install_mobile_rounded, size: 22, color: cs.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      context.tr('portal_client_dl_title'),
+                      style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      targetApi.isNotEmpty
+                          ? '${context.tr('portal_client_dl_sub')} · $targetApi'
+                          : context.tr('portal_client_dl_sub'),
+                      style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ResponsiveFormRow(
+            mobileColumns: 1,
+            children: [
+              if (showAndroid)
+                buildPlatformCard(
+                  platform: 'android',
+                  icon: Icons.android_rounded,
+                  title: context.tr('portal_client_dl_android'),
+                  tip: context.tr('portal_client_dl_android_tip'),
+                  info: android,
+                ),
+              if (showIos)
+                buildPlatformCard(
+                  platform: 'ios',
+                  icon: Icons.apple_rounded,
+                  title: context.tr('portal_client_dl_ios'),
+                  tip: context.tr('portal_client_dl_ios_tip'),
+                  info: ios,
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   String _extractPreviewBanner(Map<String, dynamic> ann) {
@@ -918,6 +1118,10 @@ class _PortalHomeScreenState extends State<PortalHomeScreen> {
               ],
             ),
           ),
+          if (_buildClientDownloadsCard(context) case final clientCard?) ...[
+            const SizedBox(height: 14),
+            clientCard,
+          ],
           const SizedBox(height: 18),
           SectionHeader(
             title: context.trFmt('portal_ann_header', {'n': _announcements.length}),

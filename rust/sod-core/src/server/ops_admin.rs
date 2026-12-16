@@ -9,7 +9,7 @@ use crate::server::helpers::sensitive_words::{
 };
 use crate::server::admin::AdminAuthInfo;
 use crate::server::routes::core_routes::AppState;
-use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -124,6 +124,16 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/_sod/masterdata/patches/:table/:row_id",
             delete(delete_masterdata_patch),
+        )
+        .route("/_sod/client-packages", get(get_client_packages_status))
+        .route(
+            "/_sod/client-packages/upload",
+            post(upload_client_package).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/_sod/client-packages/patch", post(trigger_client_patch))
+        .route(
+            "/_sod/client-packages/:platform",
+            delete(delete_client_package),
         )
         .with_state(state)
 }
@@ -2374,4 +2384,222 @@ async fn reload_sensitive_words(State(st): State<AppState>) -> Json<JsonValue> {
     let cfg = st.config.read().await.clone();
     let stats = refresh_sensitive_words_engine(&st, &cfg);
     Json(json!({ "ok": true, "stats": stats }))
+}
+
+// ---- Client Patcher & Distribution ----
+
+async fn get_client_packages_status(State(st): State<AppState>) -> Json<JsonValue> {
+    let cfg = st.config.read().await.clone();
+    Json(st.client_patcher.status_json(&cfg).await)
+}
+
+#[derive(Deserialize)]
+struct ClientUploadQuery {
+    platform: String,
+    filename: Option<String>,
+}
+
+async fn upload_client_package(
+    State(st): State<AppState>,
+    Query(q): Query<ClientUploadQuery>,
+    req: Request,
+) -> Response {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+
+    let plat = q.platform.trim().to_ascii_lowercase();
+    if plat != "android" && plat != "ios" {
+        return err_resp(StatusCode::BAD_REQUEST, "platform must be android or ios");
+    }
+
+    let raw_name = q
+        .filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if plat == "android" {
+            "client.xapk"
+        } else {
+            "client.ipa"
+        });
+    let Some(clean_name) = sanitize_media_filename(raw_name) else {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid filename");
+    };
+    let lower = clean_name.to_ascii_lowercase();
+    let valid_ext = if plat == "android" {
+        lower.ends_with(".xapk") || lower.ends_with(".apk")
+    } else {
+        lower.ends_with(".ipa")
+    };
+    if !valid_ext {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            if plat == "android" {
+                "Android package must end with .xapk or .apk"
+            } else {
+                "iOS package must end with .ipa"
+            },
+        );
+    }
+
+    let mut cfg = st.config.read().await.clone();
+    let originals_dir = cfg.clients_originals_dir();
+    if let Err(e) = tokio::fs::create_dir_all(&originals_dir).await {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+
+    let tmp_name = format!(".upload_{}_{}_{}.tmp", plat, now_micros(), clean_name);
+    let tmp_path = originals_dir.join(&tmp_name);
+    let mut file = match tokio::fs::File::create(&tmp_path).await {
+        Ok(f) => f,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+
+    const MAX_CLIENT_UPLOAD_BYTES: u64 = 1536 * 1024 * 1024; // 1.5 GiB
+    let mut total_written = 0u64;
+    let mut stream = req.into_body().into_data_stream();
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = match chunk_res {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return err_resp(StatusCode::BAD_REQUEST, format!("upload stream error: {e}"));
+            }
+        };
+        total_written += chunk.len() as u64;
+        if total_written > MAX_CLIENT_UPLOAD_BYTES {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return err_resp(StatusCode::PAYLOAD_TOO_LARGE, "client package exceeds 1.5 GiB");
+        }
+        if let Err(e) = file.write_all(&chunk).await {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+    }
+    if total_written == 0 {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return err_resp(StatusCode::BAD_REQUEST, "empty upload body");
+    }
+    if let Err(e) = file.flush().await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    drop(file);
+
+    let dest_path = originals_dir.join(&clean_name);
+    // Remove older source files for the same platform so originals_dir stays clean
+    if let Ok(mut rd) = tokio::fs::read_dir(&originals_dir).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let p = entry.path();
+            if p == tmp_path || p == dest_path || !p.is_file() {
+                continue;
+            }
+            let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let same_plat = if plat == "android" {
+                fname.ends_with(".xapk") || fname.ends_with(".apk")
+            } else {
+                fname.ends_with(".ipa")
+            };
+            if same_plat {
+                let _ = tokio::fs::remove_file(&p).await;
+            }
+        }
+    }
+
+    if let Err(e) = tokio::fs::rename(&tmp_path, &dest_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+
+    if plat == "android" {
+        cfg.client_patcher.android_source_file = clean_name.clone();
+    } else {
+        cfg.client_patcher.ios_source_file = clean_name.clone();
+    }
+    let _ = cfg.save();
+    *st.config.write().await = cfg.clone();
+
+    st.logs.info(
+        "client_patcher",
+        format!("已上传 {plat} 客户端原包: {clean_name} ({total_written} B)，启动后台自动 Patch"),
+    );
+
+    if cfg.client_patcher.enabled {
+        st.client_patcher.spawn_auto_patch(
+            st.config.clone(),
+            st.logs.clone(),
+            Some(&plat),
+            true,
+        );
+    }
+
+    let mut status = st.client_patcher.status_json(&cfg).await;
+    if let Some(m) = status.as_object_mut() {
+        m.insert("uploaded_filename".to_string(), json!(clean_name));
+        m.insert("uploaded_bytes".to_string(), json!(total_written));
+    }
+    Json(status).into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct TriggerPatchReq {
+    platform: Option<String>,
+    force: Option<bool>,
+    sync: Option<bool>,
+}
+
+async fn trigger_client_patch(
+    State(st): State<AppState>,
+    body: Option<Json<TriggerPatchReq>>,
+) -> Response {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let plat = req
+        .platform
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("all")
+        .to_ascii_lowercase();
+    if !matches!(plat.as_str(), "all" | "android" | "ios") {
+        return err_resp(StatusCode::BAD_REQUEST, "platform must be all, android or ios");
+    }
+    let force = req.force.unwrap_or(true);
+    let sync = req.sync.unwrap_or(false);
+    let cfg = st.config.read().await.clone();
+    if !cfg.client_patcher.enabled {
+        return err_resp(StatusCode::BAD_REQUEST, "client_patcher is disabled");
+    }
+
+    if sync {
+        st.client_patcher
+            .run_patch_sync(&cfg, &st.logs, Some(&plat), force)
+            .await;
+    } else {
+        st.client_patcher
+            .spawn_auto_patch(st.config.clone(), st.logs.clone(), Some(&plat), force);
+    }
+    Json(st.client_patcher.status_json(&cfg).await).into_response()
+}
+
+async fn delete_client_package(
+    State(st): State<AppState>,
+    Path(platform): Path<String>,
+) -> Response {
+    let plat = platform.trim().to_ascii_lowercase();
+    if plat != "android" && plat != "ios" {
+        return err_resp(StatusCode::BAD_REQUEST, "platform must be android or ios");
+    }
+    let mut cfg = st.config.read().await.clone();
+    if let Err(e) = st.client_patcher.delete_platform_package(&cfg, &plat).await {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    if plat == "android" {
+        cfg.client_patcher.android_source_file.clear();
+    } else {
+        cfg.client_patcher.ios_source_file.clear();
+    }
+    let _ = cfg.save();
+    *st.config.write().await = cfg.clone();
+    st.logs.info("client_patcher", format!("已删除 {plat} 客户端安装包"));
+    Json(st.client_patcher.status_json(&cfg).await).into_response()
 }

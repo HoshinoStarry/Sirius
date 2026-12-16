@@ -72,6 +72,9 @@ class PlayerApi extends ChangeNotifier {
   String get turnstileSiteKey =>
       (turnstileConfig['site_key'] ?? '').toString().trim();
 
+  Map<String, dynamic> get clientDownloads =>
+      (_publicInfo?['client_downloads'] as Map<String, dynamic>?) ?? const {};
+
   String get webUserEmail => (_webUser?['email'] ?? '').toString().trim();
   bool get webUserEmailVerified => _webUser?['email_verified'] == true;
 
@@ -198,6 +201,17 @@ class PlayerApi extends ChangeNotifier {
   String caCertUrl() => '$baseUrl/_player/public/certs/ca.crt';
   String mobileConfigUrl() => '$baseUrl/_player/public/certs/sod.mobileconfig';
   String chartDownloadUrl(int id) => '$baseUrl/_player/public/charts/$id/download';
+
+  Future<Map<String, dynamic>> fetchClientDownloads() =>
+      _get('/_player/public/clients', auth: false);
+
+  String clientDownloadUrl(String platform) {
+    final base = '$baseUrl/_player/public/clients/$platform';
+    if (clientDownloads['require_login_to_download'] == true && _token.isNotEmpty) {
+      return '$base?token=${Uri.encodeQueryComponent(_token)}';
+    }
+    return base;
+  }
 
   void openUrl(String url) {
     if (kIsWeb) {
@@ -454,6 +468,28 @@ class PlayerApi extends ChangeNotifier {
       {
         'email': email.trim(),
         'email_code': emailCode.trim(),
+      },
+      auth: false,
+      timeout: const Duration(seconds: 15),
+    );
+    if (res['ok'] == true && res['token'] != null) {
+      _token = res['token'].toString();
+      storage.writeWebStorage(_tokenStorageKey, _token);
+      _webUser = res['web_user'] as Map<String, dynamic>?;
+      final b = _webUser?['bindings'] as List<dynamic>? ?? [];
+      _bindings = b.cast<Map<String, dynamic>>();
+      notifyListeners();
+    }
+    return res;
+  }
+
+  Future<Map<String, dynamic>> loginByEmailToken({
+    required String loginToken,
+  }) async {
+    final res = await _post(
+      '/_player/auth/login-email',
+      {
+        'login_token': loginToken.trim(),
       },
       auth: false,
       timeout: const Duration(seconds: 15),

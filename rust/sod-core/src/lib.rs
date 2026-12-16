@@ -1,4 +1,5 @@
 pub mod assets;
+pub mod client_patcher;
 pub mod config;
 pub mod db;
 #[cfg(feature = "mysql-backend")]

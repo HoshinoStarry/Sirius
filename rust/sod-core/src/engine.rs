@@ -67,6 +67,9 @@ impl SodEngine {
             sensitive_words: sensitive_words.clone(),
             ..RealtimeHubState::default()
         };
+        let client_patcher = Arc::new(crate::client_patcher::ClientPatcherManager::new(
+            Path::new(&cfg.data_dir),
+        ));
 
         let state = AppState {
             config: config_lock,
@@ -84,6 +87,7 @@ impl SodEngine {
             server_running: Arc::new(AtomicBool::new(false)),
             sensitive_words,
             pending_user_maintenance: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            client_patcher,
         };
 
         rt.block_on(async {
@@ -138,6 +142,14 @@ impl SodEngine {
                 .catalog
                 .rebuild_custom_catalog_overlays(&cfg_now, &state.db)
                 .await;
+            if cfg_now.client_patcher.enabled && cfg_now.client_patcher.auto_patch_on_start {
+                state.client_patcher.spawn_auto_patch(
+                    state.config.clone(),
+                    state.logs.clone(),
+                    None,
+                    false,
+                );
+            }
         });
 
         Ok(Arc::new(Self {

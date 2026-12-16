@@ -9,3 +9,11 @@ Future<Uint8List?> readLocalFileBytes(String path) async {
 }
 
 Future<PickedFileData?> pickWebFile() async => null;
+
+Future<Map<String, dynamic>?> pickAndUploadWebFile({
+  required String url,
+  Map<String, String> headers = const {},
+  String accept = '',
+  void Function(int sent, int total)? onProgress,
+}) async =>
+    null;

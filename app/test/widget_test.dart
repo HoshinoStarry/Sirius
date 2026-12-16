@@ -542,5 +542,82 @@ systemctl restart sod-server
       expect(find.text(zhStrings['chart_section_diffs']!.replaceAll('{n}', '2')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('PlayerPortalShell logs in automatically via email login link token', (WidgetTester tester) async {
+      final api = _FakeEmailLinkPlayerApi();
+      final localeCtrl = AppLocaleController(initialLang: AppLang.zh);
+      await tester.pumpWidget(
+        AppL10nScope(
+          controller: localeCtrl,
+          child: MaterialApp(
+            home: PlayerPortalShell(
+              initialEmailLoginToken: 'valid-tok',
+              api: api,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(api.lastLoginToken, 'valid-tok');
+      expect(find.text(zhStrings['portal_email_link_login_ok']!), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('PlayerPortalShell shows error notice when email login link token is invalid', (WidgetTester tester) async {
+      final api = _FakeEmailLinkPlayerApi(shouldSucceed: false);
+      final localeCtrl = AppLocaleController(initialLang: AppLang.zh);
+      await tester.pumpWidget(
+        AppL10nScope(
+          controller: localeCtrl,
+          child: MaterialApp(
+            home: PlayerPortalShell(
+              initialEmailLoginToken: 'expired-tok',
+              api: api,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(api.lastLoginToken, 'expired-tok');
+      expect(find.text(zhStrings['portal_email_link_login_fail']!), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
+}
+
+class _FakeEmailLinkPlayerApi extends PlayerApi {
+  final bool shouldSucceed;
+  String? lastLoginToken;
+
+  _FakeEmailLinkPlayerApi({this.shouldSucceed = true});
+
+  @override
+  Future<Map<String, dynamic>> fetchPublicInfo() async {
+    return {
+      'ok': true,
+      'portal': {'enabled': true, 'site_title': 'Sirius'},
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> loginByEmailToken({required String loginToken}) async {
+    lastLoginToken = loginToken;
+    if (shouldSucceed) {
+      return {
+        'ok': true,
+        'token': 'fake-jwt',
+        'web_user': {
+          'web_user_id': 1,
+          'username': 'player1',
+          'display_name': 'Player One',
+        },
+      };
+    }
+    return {
+      'ok': false,
+      'error': 'invalid or expired email login link',
+    };
+  }
 }

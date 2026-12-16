@@ -731,7 +731,7 @@ Player Portal API 服务于统一玩家门户前端（`/`）及玩家自助管�
 
 #### 4.1.2 `POST /_player/auth/send-email-code`
 
-发送 6 位数字邮箱验证码（受冷却时间及单邮箱/单 IP 每小时频控限制）。
+发送 6 位数字邮箱验证码（受冷却时间及单邮箱/单 IP 每小时频控限制）。当 `purpose == "login"` 且可解析门户地址时，发回的邮件同时附带一键直接登录按钮（跳转至 `/?email_login=<login_token>`），与 6 位验证码共享同一条一次性凭证（任一方式使用后即作废）。
 
 - **鉴权**：公开（Public）
 - **请求体（`SendEmailCodeReq` JSON）**：
@@ -814,14 +814,21 @@ Player Portal API 服务于统一玩家门户前端（`/`）及玩家自助管�
 
 #### 4.1.5 `POST /_player/auth/login-email`
 
-使用邮箱 + 6 位验证码登录 Web Portal（免密邮箱验证码登录）。
+使用邮箱 + 6 位验证码，或邮件一键登录链接中的 `login_token` 登录 Web Portal（免密邮箱登录）。
 
 - **鉴权**：公开（Public）
 - **请求体（`LoginEmailReq` JSON）**：
+  方式一（邮箱 + 验证码）：
   ```json
   {
     "email": "user@example.com",           // 必填
     "email_code": "123456"                 // 必填（purpose 须为 "login"）
+  }
+  ```
+  方式二（邮件直登按钮链接参数 `email_login`）：
+  ```json
+  {
+    "login_token": "<payload_b64.sig_b64>" // 必填，一次性签名令牌，使用后对应验证码同步失效
   }
   ```
 - **响应体（`200 OK`）**：

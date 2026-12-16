@@ -62,6 +62,7 @@ pub struct AppState {
     pub server_running: Arc<std::sync::atomic::AtomicBool>,
     pub sensitive_words: Arc<std::sync::RwLock<SensitiveWordFilter>>,
     pub pending_user_maintenance: Arc<RwLock<std::collections::HashMap<i64, PendingUserMaintenance>>>,
+    pub client_patcher: Arc<crate::client_patcher::ClientPatcherManager>,
 }
 
 pub async fn decode_payload(body: &[u8], model_name: &str) -> JsonValue {
@@ -173,6 +174,193 @@ struct EnvQuery {
     gameVersion: Option<i64>,
 }
 
+fn split_host_and_port(raw_host: &str) -> (&str, Option<u16>) {
+    let trimmed = raw_host.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some(end_bracket) = rest.find(']') {
+            let host_only = &trimmed[..end_bracket + 2];
+            let port = rest[end_bracket + 1..]
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok());
+            return (host_only, port);
+        }
+    }
+    if let Some((h, p)) = trimmed.rsplit_once(':') {
+        if let Ok(port) = p.parse::<u16>() {
+            return (h, Some(port));
+        }
+    }
+    (trimmed, None)
+}
+
+pub(crate) fn build_environment_payload(
+    cfg: &AppConfig,
+    headers: &HeaderMap,
+    vpn_running: bool,
+) -> JsonValue {
+    let raw_host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get("host"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .unwrap_or("");
+    let (host_no_port, req_port) = split_host_and_port(raw_host);
+    let host_lower = host_no_port.to_ascii_lowercase();
+    let is_official_host = host_lower.is_empty()
+        || host_lower == "lb-api.wds-stellarium.com"
+        || host_lower.ends_with(".wds-stellarium.com");
+
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s == "http" || s == "https")
+        .unwrap_or_else(|| "https".to_string());
+
+    let port_suffix = match req_port {
+        Some(p) if p != 443 && p != 80 => format!(":{p}"),
+        _ => String::new(),
+    };
+    let rt_port = if cfg.lan_enabled && !vpn_running {
+        cfg.lan_realtime_port
+    } else {
+        8443
+    };
+
+    let cdn_root = if !cfg.public_asset_url.trim().is_empty() {
+        let trimmed = cfg.public_asset_url.trim().trim_end_matches('/');
+        Some(
+            trimmed
+                .strip_suffix("/production")
+                .unwrap_or(trimmed)
+                .to_string(),
+        )
+    } else {
+        None
+    };
+
+    if !is_official_host {
+        let api_endpoint = if !cfg.public_api_url.trim().is_empty() {
+            cfg.public_api_url.trim().trim_end_matches('/').to_string()
+        } else {
+            format!("{scheme}://{raw_host}")
+                .trim_end_matches('/')
+                .to_string()
+        };
+        let static_content_url = if !cfg.public_static_content_url.trim().is_empty() {
+            cfg.public_static_content_url
+                .trim()
+                .trim_end_matches('/')
+                .to_string()
+        } else {
+            format!("{api_endpoint}/production/static-assets")
+        };
+        let asset_url = if !cfg.public_asset_url.trim().is_empty() {
+            cfg.public_asset_url.trim().trim_end_matches('/').to_string()
+        } else {
+            format!("{api_endpoint}/production")
+        };
+        let master_data_url = match &cdn_root {
+            Some(root) => format!("{root}/master-data/production"),
+            None => format!("{api_endpoint}/master-data/production"),
+        };
+        let photo_content_url = match &cdn_root {
+            Some(root) => root.clone(),
+            None => api_endpoint.clone(),
+        };
+        let external_payment_url = if !cfg.player_portal.public_portal_url.trim().is_empty() {
+            format!(
+                "{}/web-shop",
+                cfg.player_portal.public_portal_url.trim().trim_end_matches('/')
+            )
+        } else {
+            format!("{api_endpoint}/web-shop")
+        };
+        let rt_url = match &cfg.realtime_mode {
+            RealtimeMode::H2c | RealtimeMode::TlsCustom { .. } => {
+                if !cfg.public_realtime_url.trim().is_empty() {
+                    cfg.public_realtime_url
+                        .trim()
+                        .trim_end_matches('/')
+                        .to_string()
+                } else {
+                    format!("{scheme}://{host_no_port}:{rt_port}")
+                }
+            }
+            RealtimeMode::Disabled => String::new(),
+        };
+        return json!({
+            "application_version": cfg.server_version,
+            "asset_version": cfg.asset_version,
+            "api_endpoint": api_endpoint,
+            "maintenance_api_endpoint": JsonValue::Null,
+            "news_api_endpoint": JsonValue::Null,
+            "is_maintenance": cfg.maintenance,
+            "master_data_url": master_data_url,
+            "static_content_url": static_content_url,
+            "asset_url": asset_url,
+            "is_app_review": false,
+            "photo_content_url": photo_content_url,
+            "multi_real_time_server_url": rt_url,
+            "external_payment_url": external_payment_url
+        });
+    }
+
+    let rt_url = match &cfg.realtime_mode {
+        RealtimeMode::H2c | RealtimeMode::TlsCustom { .. } => {
+            if !cfg.public_realtime_url.trim().is_empty() {
+                cfg.public_realtime_url
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string()
+            } else if port_suffix.is_empty() {
+                "https://lb-realtime.wds-stellarium.com".to_string()
+            } else {
+                format!("https://lb-realtime.wds-stellarium.com:{rt_port}")
+            }
+        }
+        RealtimeMode::Disabled => String::new(),
+    };
+    let static_content_url = if !cfg.public_static_content_url.trim().is_empty() {
+        cfg.public_static_content_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string()
+    } else {
+        format!("https://assets-e.wds-stellarium.com{port_suffix}/production/static-assets")
+    };
+    let asset_url = if !cfg.public_asset_url.trim().is_empty() {
+        cfg.public_asset_url.trim().trim_end_matches('/').to_string()
+    } else {
+        format!("https://assets-e.wds-stellarium.com{port_suffix}/production")
+    };
+    let master_data_url = match &cdn_root {
+        Some(root) => format!("{root}/master-data/production"),
+        None => format!("https://assets-e.wds-stellarium.com{port_suffix}/master-data/production"),
+    };
+    let photo_content_url = match &cdn_root {
+        Some(root) => root.clone(),
+        None => format!("https://assets-e.wds-stellarium.com{port_suffix}"),
+    };
+    json!({
+        "application_version": cfg.server_version,
+        "asset_version": cfg.asset_version,
+        "api_endpoint": format!("https://lb-api.wds-stellarium.com{port_suffix}"),
+        "maintenance_api_endpoint": JsonValue::Null,
+        "news_api_endpoint": JsonValue::Null,
+        "is_maintenance": cfg.maintenance,
+        "master_data_url": master_data_url,
+        "static_content_url": static_content_url,
+        "asset_url": asset_url,
+        "is_app_review": false,
+        "photo_content_url": photo_content_url,
+        "multi_real_time_server_url": rt_url,
+        "external_payment_url": format!("https://lb-api.wds-stellarium.com{port_suffix}/web-shop")
+    })
+}
+
 async fn get_environment(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -190,71 +378,8 @@ async fn get_environment(
         return resp_model(&cfg, "EnvironmentResult", &json!({}), Vec::new());
     }
 
-    // Detect if accessed on a custom port (e.g. LAN non-root port 18443) vs standard 443
-    let req_port = headers
-        .get("host")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.rsplit_once(':'))
-        .and_then(|(_, p)| p.parse::<u16>().ok());
-    let port_suffix = match req_port {
-        Some(p) if p != 443 && p != 80 => format!(":{p}"),
-        _ => String::new(),
-    };
-    let rt_port = if cfg.lan_enabled && !st.vpn_running.load(std::sync::atomic::Ordering::Relaxed) {
-        cfg.lan_realtime_port
-    } else {
-        8443
-    };
-
-    let rt_url = match &cfg.realtime_mode {
-        RealtimeMode::H2c | RealtimeMode::TlsCustom { .. } => {
-            if port_suffix.is_empty() {
-                "https://lb-realtime.wds-stellarium.com".to_string()
-            } else {
-                format!("https://lb-realtime.wds-stellarium.com:{rt_port}")
-            }
-        }
-        RealtimeMode::Disabled => String::new(),
-    };
-    let static_content_url = if !cfg.public_static_content_url.trim().is_empty() {
-        cfg.public_static_content_url.trim().trim_end_matches('/').to_string()
-    } else {
-        format!("https://assets-e.wds-stellarium.com{port_suffix}/production/static-assets")
-    };
-    let asset_url = if !cfg.public_asset_url.trim().is_empty() {
-        cfg.public_asset_url.trim().trim_end_matches('/').to_string()
-    } else {
-        format!("https://assets-e.wds-stellarium.com{port_suffix}/production")
-    };
-    let cdn_root = if !cfg.public_asset_url.trim().is_empty() {
-        let trimmed = cfg.public_asset_url.trim().trim_end_matches('/');
-        Some(trimmed.strip_suffix("/production").unwrap_or(trimmed).to_string())
-    } else {
-        None
-    };
-    let master_data_url = match &cdn_root {
-        Some(root) => format!("{root}/master-data/production"),
-        None => format!("https://assets-e.wds-stellarium.com{port_suffix}/master-data/production"),
-    };
-    let photo_content_url = match &cdn_root {
-        Some(root) => root.clone(),
-        None => format!("https://assets-e.wds-stellarium.com{port_suffix}"),
-    };
-    let env_val = json!({
-        "application_version": cfg.server_version,
-        "asset_version": cfg.asset_version,
-        "api_endpoint": format!("https://lb-api.wds-stellarium.com{port_suffix}"),
-        "maintenance_api_endpoint": JsonValue::Null,
-        "news_api_endpoint": JsonValue::Null,
-        "is_maintenance": cfg.maintenance,
-        "master_data_url": master_data_url,
-        "static_content_url": static_content_url,
-        "asset_url": asset_url,
-        "is_app_review": false,
-        "photo_content_url": photo_content_url,
-        "multi_real_time_server_url": rt_url,
-        "external_payment_url": format!("https://lb-api.wds-stellarium.com{port_suffix}/web-shop")
-    });
+    let vpn_running = st.vpn_running.load(std::sync::atomic::Ordering::Relaxed);
+    let env_val = build_environment_payload(&cfg, &headers, vpn_running);
     let mut resp = resp_model(&cfg, "EnvironmentResult", &env_val, Vec::new());
     if cfg.maintenance && !cfg.maintenance_message.trim().is_empty() {
         let encoded =
@@ -1547,4 +1672,46 @@ async fn profile_edit(
     }
     let present = build_present(&st.db, uid, &[PresentSpec::All("UserProfile")]).unwrap_or_default();
     resp_bool(&cfg, true, present)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn environment_payload_preserves_official_and_supports_patched_hosts() {
+        let mut cfg = AppConfig::default_with_data_dir("/tmp/sod_test");
+        cfg.lan_enabled = true;
+        cfg.lan_realtime_port = 18444;
+
+        // 1. Official host
+        let mut official_hdrs = HeaderMap::new();
+        official_hdrs.insert("host", HeaderValue::from_static("lb-api.wds-stellarium.com:18443"));
+        let v1 = build_environment_payload(&cfg, &official_hdrs, false);
+        assert_eq!(v1["api_endpoint"], "https://lb-api.wds-stellarium.com:18443");
+        assert_eq!(v1["asset_url"], "https://assets-e.wds-stellarium.com:18443/production");
+        assert_eq!(v1["multi_real_time_server_url"], "https://lb-realtime.wds-stellarium.com:18444");
+
+        // 2. Patched client hitting custom domain behind reverse proxy
+        let mut custom_hdrs = HeaderMap::new();
+        custom_hdrs.insert("host", HeaderValue::from_static("sirius.example.com"));
+        custom_hdrs.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        let v2 = build_environment_payload(&cfg, &custom_hdrs, false);
+        assert_eq!(v2["api_endpoint"], "https://sirius.example.com");
+        assert_eq!(v2["asset_url"], "https://sirius.example.com/production");
+        assert_eq!(v2["master_data_url"], "https://sirius.example.com/master-data/production");
+        assert_eq!(v2["external_payment_url"], "https://sirius.example.com/web-shop");
+        assert_eq!(v2["multi_real_time_server_url"], "https://sirius.example.com:18444");
+
+        // 3. Patched client with explicit public_api_url & public_asset_url
+        cfg.public_api_url = "https://api.example.com/".to_string();
+        cfg.public_asset_url = "https://cdn.example.com/production".to_string();
+        cfg.public_realtime_url = "https://rt.example.com:8443".to_string();
+        let v3 = build_environment_payload(&cfg, &custom_hdrs, false);
+        assert_eq!(v3["api_endpoint"], "https://api.example.com");
+        assert_eq!(v3["asset_url"], "https://cdn.example.com/production");
+        assert_eq!(v3["master_data_url"], "https://cdn.example.com/master-data/production");
+        assert_eq!(v3["multi_real_time_server_url"], "https://rt.example.com:8443");
+    }
 }

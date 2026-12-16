@@ -215,7 +215,9 @@ class _PortalAuthModalBodyState extends State<_PortalAuthModalBody> {
       final cd = (res['cooldown_seconds'] as num?)?.toInt() ?? widget.api.emailResendCooldown;
       _startCooldown(cd);
       setState(() {
-        _infoMsg = context.trFmt('portal_code_sent', {'email': email});
+        _infoMsg = _mode == _PortalAuthMode.emailLogin
+            ? context.trFmt('portal_login_code_sent', {'email': email})
+            : context.trFmt('portal_code_sent', {'email': email});
       });
     } else {
       setState(() {
